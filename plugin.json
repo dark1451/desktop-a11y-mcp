@@ -1,0 +1,11 @@
+{
+  "name": "desktop-control-mcp",
+  "version": "0.1.0",
+  "description": "Accessibility-first desktop control MCP server for Windows and macOS",
+  "mcpServers": {
+    "desktop-control": {
+      "command": "npx",
+      "args": ["-y", "desktop-control-mcp"]
+    }
+  }
+}
