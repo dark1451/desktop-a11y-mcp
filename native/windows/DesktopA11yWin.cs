@@ -261,21 +261,27 @@ namespace DesktopA11yWin {
     // ValuePattern.SetValue moves the caret to the start of the text in some controls (observed in
     // Windows 11 Notepad). Put the caret back at the requested UTF-16 offset through TextPattern so a
     // following insert lands where the user expects. Best effort: failures are ignored.
+    private static int PrefixLength(TextPattern tp, int chars) {
+      var probe = tp.DocumentRange.Clone();
+      probe.MoveEndpointByRange(TextPatternRangeEndpoint.End, probe, TextPatternRangeEndpoint.Start);
+      if (chars > 0) probe.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, chars);
+      return NormalizeNewlines(probe.GetText(-1) ?? "").Length;
+    }
+
     private static void PlaceCaretAt(AutomationElement el, string value, int utf16Offset) {
       object patObj;
       if (!el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) return;
       try {
         var tp = (TextPattern)patObj;
-        // Translate a UTF-16 offset in the value to a character count in the document text,
-        // treating CRLF as a single character.
-        int limit = Math.Min(utf16Offset, value.Length);
-        int units = 0;
-        int chars = 0;
-        while (units < limit) {
-          if (value[units] == '\r' && units + 1 < value.Length && value[units + 1] == '\n') units += 2;
-          else units += 1;
-          chars += 1;
-        }
+        // Find the character count whose document prefix matches the requested prefix. Controls differ in
+        // how they store line breaks (Windows 11 Notepad turns CRLF and LF into CR), so compare the text
+        // instead of assuming a character count.
+        var want = NormalizeNewlines(value.Substring(0, Math.Min(utf16Offset, value.Length)));
+        var docLen = NormalizeNewlines(tp.DocumentRange.GetText(-1) ?? "").Length;
+        int chars = Math.Min(want.Length, docLen);
+        // Step back while the prefix is longer than requested, then forward while it is shorter.
+        while (chars > 0 && PrefixLength(tp, chars) > want.Length) chars -= 1;
+        while (chars < docLen && PrefixLength(tp, chars) < want.Length) chars += 1;
         var r = tp.DocumentRange.Clone();
         r.MoveEndpointByRange(TextPatternRangeEndpoint.End, r, TextPatternRangeEndpoint.Start);
         if (chars > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, chars);
