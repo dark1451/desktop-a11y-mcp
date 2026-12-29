@@ -258,6 +258,32 @@ namespace DesktopA11yWin {
       return null;
     }
 
+    // ValuePattern.SetValue moves the caret to the start of the text in some controls (observed in
+    // Windows 11 Notepad). Put the caret back at the requested UTF-16 offset through TextPattern so a
+    // following insert lands where the user expects. Best effort: failures are ignored.
+    private static void PlaceCaretAt(AutomationElement el, string value, int utf16Offset) {
+      object patObj;
+      if (!el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) return;
+      try {
+        var tp = (TextPattern)patObj;
+        // Translate a UTF-16 offset in the value to a character count in the document text,
+        // treating CRLF as a single character.
+        int limit = Math.Min(utf16Offset, value.Length);
+        int units = 0;
+        int chars = 0;
+        while (units < limit) {
+          if (value[units] == '\r' && units + 1 < value.Length && value[units + 1] == '\n') units += 2;
+          else units += 1;
+          chars += 1;
+        }
+        var r = tp.DocumentRange.Clone();
+        r.MoveEndpointByRange(TextPatternRangeEndpoint.End, r, TextPatternRangeEndpoint.Start);
+        if (chars > 0) r.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, chars);
+        r.MoveEndpointByRange(TextPatternRangeEndpoint.Start, r, TextPatternRangeEndpoint.End);
+        r.Select();
+      } catch { }
+    }
+
     // Finds the selection offsets (in UTF-16 units of the normalized text) through TextPattern.
     private static bool TryGetSelectionOffsets(AutomationElement el, string normalizedCurrent, out int start, out int end) {
       start = normalizedCurrent.Length;
@@ -335,6 +361,7 @@ namespace DesktopA11yWin {
       var expected = current.Substring(0, rawStart) + insert + current.Substring(rawEnd);
       try {
         vp.SetValue(expected);
+        PlaceCaretAt(el, expected, rawStart + insert.Length);
       } catch (Exception ex) {
         return new Dictionary<string, object> { { "inserted", false }, { "reason", "ValuePattern.SetValue failed: " + ex.Message } };
       }
@@ -728,7 +755,9 @@ namespace DesktopA11yWin {
           throw new HelperException("ACTION_NOT_SUPPORTED", "InvokePattern is not supported.");
         case "set_value":
           if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patObj)) {
-            ((ValuePattern)patObj).SetValue(GetStr(p, "value", ""));
+            var newValue = GetStr(p, "value", "");
+            ((ValuePattern)patObj).SetValue(newValue);
+            PlaceCaretAt(el, newValue, newValue.Length);
             return new Dictionary<string, object> { { "usedCursor", false } };
           }
           throw new HelperException("ACTION_NOT_SUPPORTED", "ValuePattern is not supported.");
