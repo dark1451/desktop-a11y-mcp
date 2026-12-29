@@ -319,11 +319,11 @@ export class DesktopEngine {
               `Element "${input.elementId}" is disabled and cannot receive text.`,
             );
           }
-          const isFieldEmpty = before.value === undefined || before.value.length === 0;
+          const isKnownEmpty = before.value === "";
           if (
             input.preferSetValue &&
             before.supportedActions.includes("set_value") &&
-            (input.mode === "replace" || isFieldEmpty)
+            (input.mode === "replace" || isKnownEmpty)
           ) {
             await this.backend.act({
               elementId: input.elementId,
@@ -345,6 +345,11 @@ export class DesktopEngine {
               action: "focus",
               amount: 1,
             });
+          }
+          if (input.mode === "replace") {
+            const selectAllMod = this.backend.platform === "darwin" ? "Meta" : "Ctrl";
+            await this.backend.pressKeys([selectAllMod, "A"]);
+            await this.backend.pressKeys(["Backspace"]);
           }
           await this.backend.typeText(input.text);
           const after = await this.backend.readElement(input.elementId).catch(() => null);

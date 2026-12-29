@@ -73,6 +73,7 @@ function createMockBackend() {
 
   const pointerCalls: BackendPointerRequest[] = [];
   const typedTexts: string[] = [];
+  const pressedKeys: string[][] = [];
   let waitPollCount = 0;
 
   const backend: DesktopBackend = {
@@ -127,7 +128,9 @@ function createMockBackend() {
     async typeText(text: string) {
       typedTexts.push(text);
     },
-    async pressKeys() {},
+    async pressKeys(keys: string[]) {
+      pressedKeys.push(keys);
+    },
     async open(target: string) {
       return { target, launched: true };
     },
@@ -165,7 +168,14 @@ function createMockBackend() {
     async dispose() {},
   };
 
-  return { backend, elements, pointerCalls, typedTexts, getWaitPolls: () => waitPollCount };
+  return {
+    backend,
+    elements,
+    pointerCalls,
+    typedTexts,
+    pressedKeys,
+    getWaitPolls: () => waitPollCount,
+  };
 }
 
 describe("DesktopEngine", () => {
@@ -361,5 +371,35 @@ describe("DesktopEngine", () => {
       expect(res.data.diff.changed).toBe(false);
       expect(res.data.verificationError).toContain("transient IPC timeout");
     }
+  });
+
+  it("does not treat undefined element value as empty in insert mode and clears on keyboard replace", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, elements, typedTexts, pressedKeys } = createMockBackend();
+    elements.set("txt-unknown", {
+      elementId: "txt-unknown",
+      name: "Unknown Value Box",
+      role: "text_input",
+      states: ["enabled"],
+      supportedActions: ["set_value", "focus"],
+    });
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const insertRes = await engine.typeText({ elementId: "txt-unknown", text: "abc" });
+    expect(insertRes.ok).toBe(true);
+    if (insertRes.ok) {
+      expect(insertRes.data.method).toBe("keyboard");
+    }
+
+    const replaceRes = await engine.typeText({
+      elementId: "txt-unknown",
+      text: "xyz",
+      preferSetValue: false,
+      mode: "replace",
+    });
+    expect(replaceRes.ok).toBe(true);
+    expect(pressedKeys).toEqual([["Ctrl", "A"], ["Backspace"]]);
+    expect(typedTexts).toEqual(["abc", "xyz"]);
   });
 });

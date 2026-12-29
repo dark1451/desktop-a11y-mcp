@@ -21,17 +21,23 @@ let accessibilitySettingsPath = "System Settings > Privacy & Security > Accessib
 let screenRecordingSettingsPath = "System Settings > Privacy & Security > Screen & System Audio Recording"
 
 var elementCache: [String: AXUIElement] = [:]
+var elementCacheOrder: [String] = []
 var windowCache: [String: (pid: pid_t, element: AXUIElement)] = [:]
 var nextElementSeq = 1
 var nextScreenshotSeq = 1
 
 func cacheElement(_ el: AXUIElement) -> String {
-  if elementCache.count > 5000 {
-    elementCache.removeAll()
-  }
   let id = "mac-el-\(nextElementSeq)"
   nextElementSeq += 1
   elementCache[id] = el
+  elementCacheOrder.append(id)
+  if elementCacheOrder.count > 5000 {
+    let evictCount = elementCacheOrder.count - 4000
+    for oldId in elementCacheOrder.prefix(evictCount) {
+      elementCache.removeValue(forKey: oldId)
+    }
+    elementCacheOrder.removeFirst(evictCount)
+  }
   return id
 }
 
@@ -88,6 +94,23 @@ func axBounds(_ el: AXUIElement) -> [String: Int]? {
     "width": Int(sz.width.rounded()),
     "height": Int(sz.height.rounded()),
   ]
+}
+
+func allScreenCgRects() -> [CGRect] {
+  let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+  return NSScreen.screens.map { scr in
+    let f = scr.frame
+    let cgY = primaryHeight - (f.origin.y + f.size.height)
+    return CGRect(x: f.origin.x, y: cgY, width: f.size.width, height: f.size.height)
+  }
+}
+
+func isRectOffscreen(_ b: [String: Int]) -> Bool {
+  let rect = CGRect(x: b["x"] ?? 0, y: b["y"] ?? 0, width: b["width"] ?? 0, height: b["height"] ?? 0)
+  if rect.width <= 0 || rect.height <= 0 { return true }
+  let screens = allScreenCgRects()
+  if screens.isEmpty { return false }
+  return !screens.contains { $0.intersects(rect) }
 }
 
 func mapRole(_ axRole: String) -> String {
@@ -185,16 +208,22 @@ func serializeElement(_ el: AXUIElement, registerId: Bool, existingId: String? =
     "supportedActions": actions,
   ]
   if let v = valueStr { dict["value"] = v }
-  if let b = axBounds(el) { dict["bounds"] = b }
+  if let b = axBounds(el) {
+    dict["bounds"] = b
+    if isRectOffscreen(b) {
+      states.append("offscreen")
+      dict["states"] = states
+    }
+  }
   return dict
 }
 
-func buildWindowInfo(pid: pid_t, appName: String, winEl: AXUIElement, index: Int, frontPid: pid_t) -> [String: Any] {
-  let winId = "mac-\(pid)-\(index)"
+func buildWindowInfo(pid: pid_t, appName: String, winEl: AXUIElement, windowId: String, frontPid: pid_t) -> [String: Any] {
+  let winId = windowId
   windowCache[winId] = (pid: pid, element: winEl)
   let title = (axCopyAttr(winEl, kAXTitleAttribute) as? String) ?? appName
   let isMinimized = (axCopyAttr(winEl, kAXMinimizedAttribute) as? Bool) ?? false
-  let isMain = (axCopyAttr(winEl, kAXMainAttribute) as? Bool) ?? (index == 0)
+  let isMain = (axCopyAttr(winEl, kAXMainAttribute) as? Bool) ?? false
   let isFocused = (pid == frontPid) && isMain && !isMinimized
   var dict: [String: Any] = [
     "windowId": winId,
@@ -219,7 +248,7 @@ func listWindows(includeMinimized: Bool) throws -> [[String: Any]] {
     let axApp = AXUIElementCreateApplication(pid)
     guard let windows = axCopyAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] else { continue }
     for (idx, w) in windows.enumerated() {
-      let info = buildWindowInfo(pid: pid, appName: appName, winEl: w, index: idx, frontPid: frontPid)
+      let info = buildWindowInfo(pid: pid, appName: appName, winEl: w, windowId: "mac-\(pid)-\(idx)", frontPid: frontPid)
       if !includeMinimized && (info["isMinimized"] as? Bool == true) { continue }
       result.append(info)
     }
@@ -249,9 +278,11 @@ func resolveWindow(_ windowId: String?) throws -> (pid: pid_t, appName: String, 
     throw HelperError("WINDOW_NOT_FOUND", "No frontmost application found.")
   }
   let axApp = AXUIElementCreateApplication(frontPid)
+  let appWindows = (axCopyAttr(axApp, kAXWindowsAttribute) as? [AXUIElement]) ?? []
   if let focusedWin = axCopyAttr(axApp, kAXFocusedWindowAttribute) {
     let winEl = focusedWin as! AXUIElement
-    let wid = "mac-\(frontPid)-0"
+    let matchedIdx = appWindows.firstIndex(where: { CFEqual($0, winEl) }) ?? 0
+    let wid = "mac-\(frontPid)-\(matchedIdx)"
     windowCache[wid] = (pid: frontPid, element: winEl)
     return (frontPid, app.localizedName ?? "Unknown", wid, winEl)
   }
@@ -313,7 +344,7 @@ func readTree(_ p: [String: Any]) throws -> [String: Any] {
     pid: resolved.pid,
     appName: resolved.appName,
     winEl: resolved.element,
-    index: 0,
+    windowId: resolved.windowId,
     frontPid: frontPid
   )
   return ["window": winInfo, "elements": elements]
@@ -421,17 +452,31 @@ func performAct(_ p: [String: Any]) throws -> [String: Any] {
   case "scroll":
     let dir = (p["direction"] as? String) ?? "down"
     let amount = Int32((p["amount"] as? Int) ?? 3)
+    let scrollBarAttr = (dir == "left" || dir == "right") ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute
+    if let sbObj = axCopyAttr(el, scrollBarAttr) {
+      let sb = sbObj as! AXUIElement
+      let sbAction = (dir == "up" || dir == "left") ? kAXDecrementAction : kAXIncrementAction
+      var okAny = false
+      for _ in 0..<max(1, Int(amount)) {
+        if AXUIElementPerformAction(sb, sbAction as CFString) == .success {
+          okAny = true
+        }
+      }
+      if okAny {
+        return ["usedCursor": false]
+      }
+    }
+    if axActionNames(el).contains("AXScrollToVisible"),
+       AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success {
+      return ["usedCursor": false]
+    }
     if let b = axBounds(el) {
       let cx = Double(b["x"]! + b["width"]! / 2)
       let cy = Double(b["y"]! + b["height"]! / 2)
       postScroll(x: cx, y: cy, direction: dir, amount: amount)
       return ["usedCursor": true]
     }
-    let err = AXUIElementPerformAction(el, "AXScrollToVisible" as CFString)
-    if err != .success {
-      throw HelperError("ACTION_FAILED", "Scroll failed.")
-    }
-    return ["usedCursor": false]
+    throw HelperError("ACTION_FAILED", "Scroll failed: no accessibility scroll action or visible bounds.")
   default:
     throw HelperError("INVALID_INPUT", "Unknown action: \(action)")
   }
@@ -451,7 +496,6 @@ func typeUnicodeText(_ text: String) throws {
     if let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
        let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false) {
       down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
-      up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
       down.post(tap: .cghidEventTap)
       up.post(tap: .cghidEventTap)
     }
@@ -488,6 +532,12 @@ func mapMacKeyCode(_ key: String) -> (keyCode: CGKeyCode?, flag: CGEventFlags?) 
   case "7": return (26, nil); case "8": return (28, nil); case "0": return (29, nil); case "o": return (31, nil)
   case "u": return (32, nil); case "i": return (34, nil); case "p": return (35, nil); case "l": return (37, nil)
   case "j": return (38, nil); case "k": return (40, nil); case "n": return (45, nil); case "m": return (46, nil)
+  case "f1": return (122, nil); case "f2": return (120, nil); case "f3": return (99, nil); case "f4": return (118, nil)
+  case "f5": return (96, nil); case "f6": return (97, nil); case "f7": return (98, nil); case "f8": return (100, nil)
+  case "f9": return (101, nil); case "f10": return (109, nil); case "f11": return (103, nil); case "f12": return (111, nil)
+  case "-": return (27, nil); case "=": return (24, nil); case "[": return (33, nil); case "]": return (30, nil)
+  case "\\": return (42, nil); case ";": return (41, nil); case "'": return (39, nil); case ",": return (43, nil)
+  case ".": return (47, nil); case "/": return (44, nil); case "`": return (50, nil)
   default: return (nil, nil)
   }
 }
@@ -577,6 +627,7 @@ func captureScreenshot(_ p: [String: Any]) throws -> [String: Any] {
   var args = ["-x", "-t", "png"]
   var originX = 0
   var originY = 0
+  var pointWidth = 0.0
   if target == "window" {
     let resolved = try resolveWindow(windowId)
     guard let b = axBounds(resolved.element) else {
@@ -584,13 +635,26 @@ func captureScreenshot(_ p: [String: Any]) throws -> [String: Any] {
     }
     originX = b["x"]!
     originY = b["y"]!
+    pointWidth = Double(b["width"]!)
     args.append(contentsOf: ["-R", "\(originX),\(originY),\(b["width"]!),\(b["height"]!)"])
   } else if target == "region", let reg = p["region"] as? [String: Any] {
     originX = (reg["x"] as? Int) ?? 0
     originY = (reg["y"] as? Int) ?? 0
     let w = (reg["width"] as? Int) ?? 1
     let h = (reg["height"] as? Int) ?? 1
+    pointWidth = Double(w)
     args.append(contentsOf: ["-R", "\(originX),\(originY),\(w),\(h)"])
+  } else {
+    let screenRects = allScreenCgRects()
+    if let first = screenRects.first {
+      let union = screenRects.dropFirst().reduce(first) { $0.union($1) }
+      originX = Int(union.origin.x.rounded(.down))
+      originY = Int(union.origin.y.rounded(.down))
+      let w = Int(union.size.width.rounded(.up))
+      let h = Int(union.size.height.rounded(.up))
+      pointWidth = Double(w)
+      args.append(contentsOf: ["-R", "\(originX),\(originY),\(w),\(h)"])
+    }
   }
   args.append(tmpPath)
 
@@ -606,9 +670,11 @@ func captureScreenshot(_ p: [String: Any]) throws -> [String: Any] {
     throw HelperError("ACTION_FAILED", "screencapture failed.")
   }
 
-  let scale = Double(NSScreen.main?.backingScaleFactor ?? 1.0)
   let pixelW = rep.pixelsWide > 0 ? rep.pixelsWide : Int(img.size.width)
   let pixelH = rep.pixelsHigh > 0 ? rep.pixelsHigh : Int(img.size.height)
+  let scaleFactor = (pointWidth > 0 && pixelW > 0)
+    ? (pointWidth / Double(pixelW))
+    : (1.0 / Double(NSScreen.main?.backingScaleFactor ?? 1.0))
   let shotId = "mac-shot-\(nextScreenshotSeq)"
   nextScreenshotSeq += 1
 
@@ -619,7 +685,7 @@ func captureScreenshot(_ p: [String: Any]) throws -> [String: Any] {
     "height": pixelH,
     "originX": originX,
     "originY": originY,
-    "scaleFactor": 1.0 / scale,
+    "scaleFactor": scaleFactor,
     "capturedAt": ISO8601DateFormatter().string(from: Date()),
   ]
   if let wid = windowId, !wid.isEmpty { meta["windowId"] = wid }

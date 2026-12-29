@@ -102,6 +102,7 @@ namespace DesktopControlWin {
   internal sealed class Program {
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
     private static readonly Dictionary<string, AutomationElement> ElementCache = new Dictionary<string, AutomationElement>();
+    private static readonly Queue<string> ElementCacheOrder = new Queue<string>();
     private static readonly Dictionary<string, AutomationElement> WindowCache = new Dictionary<string, AutomationElement>();
     private static int _nextElementSeq = 1;
     private static int _nextScreenshotSeq = 1;
@@ -247,11 +248,13 @@ namespace DesktopControlWin {
     }
 
     private static string CacheElement(AutomationElement el) {
-      if (ElementCache.Count > 5000) {
-        ElementCache.Clear();
-      }
       var id = "win-el-" + (_nextElementSeq++);
       ElementCache[id] = el;
+      ElementCacheOrder.Enqueue(id);
+      while (ElementCache.Count > 5000 && ElementCacheOrder.Count > 0) {
+        var oldest = ElementCacheOrder.Dequeue();
+        ElementCache.Remove(oldest);
+      }
       return id;
     }
 

@@ -271,6 +271,14 @@ export class NdjsonHelperClient {
     }
     for (const [id, entry] of this.pending) {
       clearTimeout(entry.timer);
+      entry.reject(
+        new DesktopToolError(
+          createFailure(
+            "BACKEND_UNAVAILABLE",
+            "Native helper was disposed while request was in flight.",
+          ),
+        ),
+      );
       this.pending.delete(id);
     }
   }
