@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.1] - 2026-12-29
+
+### Fixed
+
+- `type_text` insert mode now inserts at the caret through accessibility when the element supports it (macOS `AXSelectedText`, Windows UI Automation `ValuePattern` with the `TextPattern` selection), preserving surrounding text. Keyboard input is used only when accessibility insertion is unavailable.
+- Every `type_text` on a target element re-reads the value with a short bounded retry and returns the non-fatal `VERIFY_FAILED` error (with a hint) instead of `ok: true` when the value did not change as expected.
+- `diffElement` compares `bounds` numerically, so the same rectangle serialized with a different key order is no longer reported as changed.
+
+### Added
+
+- Action log diagnostics: session id per server process, package version, OS and platform, input method used, fallback flag, text verification result, and masked text summaries (length plus `***`).
+- Opt-in debug log level (`DESKTOP_A11Y_LOG_LEVEL=debug` or `--log-level debug`) that also records full tool arguments and results, excluding image data.
+- Native helper lifecycle events in the action log: compile start/end with duration and cache hit or miss, process start, exit or crash with exit code, bounded stderr lines, automatic restarts, and request timeouts.
+- New error code `VERIFY_FAILED`.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

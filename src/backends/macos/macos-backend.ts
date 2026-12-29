@@ -12,6 +12,7 @@ import type {
   BackendActRequest,
   BackendActResponse,
   BackendFindRequest,
+  BackendInsertResult,
   BackendPointerRequest,
   BackendScreenshotRequest,
   BackendStatusInfo,
@@ -77,6 +78,10 @@ export class MacosBackend implements DesktopBackend {
 
   async typeText(text: string, elementId?: string): Promise<void> {
     await this.helper.call("type_text", { text, ...(elementId ? { elementId } : {}) });
+  }
+
+  async insertText(text: string, elementId: string): Promise<BackendInsertResult> {
+    return this.helper.call<BackendInsertResult>("insert_text", { text, elementId });
   }
 
   async pressKeys(keys: string[], elementId?: string): Promise<void> {

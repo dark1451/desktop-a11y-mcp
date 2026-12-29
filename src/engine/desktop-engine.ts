@@ -1,7 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { z } from "zod";
+import { setHelperEventListener } from "../backends/helper-process.js";
 import { selectBackend } from "../backends/select.js";
-import type { DesktopBackend } from "../backends/types.js";
-import { ActionLogger, type ActionLoggerOptions } from "../logging/action-logger.js";
+import type { BackendInsertResult, DesktopBackend } from "../backends/types.js";
+import { ActionLogger, type ActionLoggerOptions, maskText } from "../logging/action-logger.js";
 import { DesktopToolError, fail, ok } from "../model/errors.js";
 import {
   actInputSchema,
@@ -29,8 +34,10 @@ import type {
   PressKeysResult,
   ScreenshotResult,
   StatusResult,
+  TextVerification,
   ToolResponse,
   TreeReadResult,
+  TypeTextMethod,
   TypeTextResult,
   WaitResult,
   WindowInfo,
@@ -41,6 +48,50 @@ export interface DesktopEngineOptions {
   backend?: DesktopBackend;
   logger?: ActionLogger;
   loggerOptions?: ActionLoggerOptions;
+}
+
+interface CallTrace {
+  method?: string;
+  fallback?: boolean;
+  verification?: TextVerification;
+}
+
+const traceStorage = new AsyncLocalStorage<CallTrace>();
+
+function currentTrace(): CallTrace | undefined {
+  return traceStorage.getStore();
+}
+
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+function sameText(a: string, b: string): boolean {
+  return a === b || normalizeNewlines(a) === normalizeNewlines(b);
+}
+
+function readPackageVersion(): string {
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const pkgPath = path.resolve(dir, "../../package.json");
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+    return parsed.version ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function summarizeTextArgs(
+  tool: string,
+  input: unknown,
+): Record<string, ReturnType<typeof maskText>> | undefined {
+  if (typeof input !== "object" || input === null) return undefined;
+  const rec = input as Record<string, unknown>;
+  const out: Record<string, ReturnType<typeof maskText>> = {};
+  if (tool === "type_text" && typeof rec.text === "string") out.text = maskText(rec.text);
+  if (tool === "act" && typeof rec.value === "string") out.value = maskText(rec.value);
+  if (tool === "wait_for" && typeof rec.value === "string") out.value = maskText(rec.value);
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -54,8 +105,13 @@ export class DesktopEngine {
 
   constructor(options: DesktopEngineOptions = {}) {
     this.backend = options.backend ?? selectBackend();
-    this.logger = options.logger ?? new ActionLogger(options.loggerOptions);
+    this.logger =
+      options.logger ??
+      new ActionLogger({ version: readPackageVersion(), ...(options.loggerOptions ?? {}) });
     this.vision = new VisionCoordinateStore();
+    setHelperEventListener((event) => {
+      void this.logger.logHelper(event);
+    });
   }
 
   private async runTool<TInput, TOutput>(
@@ -87,8 +143,9 @@ export class DesktopEngine {
     const target = targetOf(input);
     let response: ToolResponse<TOutput>;
 
+    const trace: CallTrace = {};
     try {
-      response = await handler(input);
+      response = await traceStorage.run(trace, () => handler(input));
     } catch (err) {
       if (err instanceof DesktopToolError) {
         response = { ok: false, error: err.failure };
@@ -110,11 +167,17 @@ export class DesktopEngine {
         ? (response.data as { metadata: { screenshotId: string } }).metadata.screenshotId
         : undefined;
 
+    const textSummary = summarizeTextArgs(tool, input);
     await this.logger.log({
       timestamp: new Date().toISOString(),
       tool,
       ...(target !== undefined ? { target } : {}),
       ok: response.ok,
+      ...(trace.method !== undefined ? { method: trace.method } : {}),
+      ...(trace.fallback !== undefined ? { fallback: trace.fallback } : {}),
+      ...(trace.verification !== undefined ? { verification: trace.verification } : {}),
+      ...(textSummary !== undefined ? { text: textSummary } : {}),
+      ...(this.logger.debug ? { args: input, result: response } : {}),
       ...(!response.ok
         ? { errorCode: response.error.code, errorMessage: response.error.message }
         : {}),
@@ -299,6 +362,31 @@ export class DesktopEngine {
     );
   }
 
+  /**
+   * Re-reads the element value with a short bounded retry until `matches` holds.
+   * Returns the last element read (or null) and whether the expectation was met.
+   */
+  private async verifyValue(
+    elementId: string,
+    matches: (value: string | undefined) => boolean,
+  ): Promise<{ after: ElementSummary | null; matched: boolean; readable: boolean }> {
+    const delays = [0, 50, 100, 150, 250];
+    let after: ElementSummary | null = null;
+    for (const delay of delays) {
+      if (delay > 0) await sleep(delay);
+      try {
+        after = await this.backend.readElement(elementId);
+      } catch {
+        after = null;
+      }
+      if (after && typeof after.value === "string" && matches(after.value)) {
+        return { after, matched: true, readable: true };
+      }
+    }
+    const readable = after !== null && typeof after.value === "string";
+    return { after, matched: false, readable };
+  }
+
   async typeText(rawInput?: unknown): Promise<ToolResponse<TypeTextResult>> {
     return this.runTool<import("../model/schemas.js").TypeTextInput, TypeTextResult>(
       "type_text",
@@ -306,26 +394,68 @@ export class DesktopEngine {
       rawInput,
       (i) => i.elementId ?? "focused",
       async (input) => {
+        const trace = currentTrace();
         if (input.elementId) {
-          const before = await this.backend.readElement(input.elementId);
+          const elementId = input.elementId;
+          const before = await this.backend.readElement(elementId);
           if (!before) {
-            return fail("ELEMENT_STALE", `Element "${input.elementId}" is no longer available.`, {
+            return fail("ELEMENT_STALE", `Element "${elementId}" is no longer available.`, {
               hint: "Call read_tree or find_elements to get a fresh elementId.",
             });
           }
           if (before.states.includes("disabled")) {
             return fail(
               "ELEMENT_DISABLED",
-              `Element "${input.elementId}" is disabled and cannot receive text.`,
+              `Element "${elementId}" is disabled and cannot receive text.`,
             );
           }
           const supportsSetValue = before.supportedActions.includes("set_value");
           const isKnownEmpty = before.value === "";
+          const beforeValue = before.value;
+
+          const finish = async (
+            method: TypeTextMethod,
+            matches: (value: string) => boolean,
+            expectedLength: number | undefined,
+            extra: Partial<TypeTextResult>,
+          ): Promise<ToolResponse<TypeTextResult>> => {
+            const check = await this.verifyValue(elementId, (v) => v !== undefined && matches(v));
+            const actual = check.after?.value;
+            const verification: TextVerification = check.readable
+              ? {
+                  verified: true,
+                  matched: check.matched,
+                  ...(expectedLength !== undefined ? { expectedLength } : {}),
+                  actualLength: actual?.length ?? 0,
+                }
+              : { verified: false };
+            if (trace) trace.verification = verification;
+            if (check.readable && !check.matched) {
+              return fail(
+                "VERIFY_FAILED",
+                `type_text (${method}) on "${elementId}" did not produce the expected value.`,
+                {
+                  hint: "Read the element with read_element to inspect its current value. The text may not have been entered, or the control may transform input. Retry with mode=replace when the element supports set_value.",
+                  visionFallbackAvailable: true,
+                },
+              );
+            }
+            const result: TypeTextResult = {
+              length: input.text.length,
+              method,
+              targetElementId: elementId,
+              diff: diffElement(before, check.after),
+              verification,
+              ...extra,
+            };
+            return ok(result);
+          };
+
           if (input.mode === "replace") {
             if (!supportsSetValue || !input.preferSetValue) {
               return fail(
                 "ACTION_NOT_SUPPORTED",
-                `Element "${input.elementId}" cannot be atomically replaced without set_value.`,
+                `Element "${elementId}" cannot be atomically replaced without set_value.`,
                 {
                   hint: supportsSetValue
                     ? "Set preferSetValue=true to replace via accessibility set_value, or clear the field explicitly with press_keys before calling type_text in insert mode."
@@ -335,52 +465,95 @@ export class DesktopEngine {
                 },
               );
             }
+            if (trace) trace.method = "set_value";
             await this.backend.act({
-              elementId: input.elementId,
+              elementId,
               action: "set_value",
               value: input.text,
               amount: 1,
             });
-            const after = await this.backend.readElement(input.elementId).catch(() => null);
-            return ok({
-              length: input.text.length,
-              method: "set_value",
-              targetElementId: input.elementId,
-              diff: diffElement(before, after),
-            });
+            return finish("set_value", (v) => sameText(v, input.text), input.text.length, {});
           }
           if (input.preferSetValue && supportsSetValue && isKnownEmpty) {
+            if (trace) trace.method = "set_value";
             await this.backend.act({
-              elementId: input.elementId,
+              elementId,
               action: "set_value",
               value: input.text,
               amount: 1,
             });
-            const after = await this.backend.readElement(input.elementId).catch(() => null);
-            return ok({
-              length: input.text.length,
-              method: "set_value",
-              targetElementId: input.elementId,
-              diff: diffElement(before, after),
-            });
+            return finish("set_value", (v) => sameText(v, input.text), input.text.length, {});
           }
+
+          // Insert mode on a non-empty (or unknown-value) field: prefer accessibility
+          // insertion at the caret, and use the keyboard only when that is unavailable.
+          let fallback = false;
+          let fallbackReason: string | undefined;
+          if (this.backend.insertText) {
+            let ins: BackendInsertResult | undefined;
+            try {
+              ins = await this.backend.insertText(input.text, elementId);
+            } catch (err) {
+              if (err instanceof DesktopToolError && err.failure.code === "ELEMENT_STALE")
+                throw err;
+              ins = undefined;
+              fallbackReason = err instanceof Error ? err.message : String(err);
+            }
+            if (ins?.inserted) {
+              const method: TypeTextMethod = ins.method ?? "accessibility";
+              if (trace) trace.method = method;
+              const expected = ins.expectedValue;
+              const extra: Partial<TypeTextResult> = {};
+              if (ins.position !== undefined) extra.insertedAt = ins.position;
+              if (ins.position === "end" && ins.reason) extra.note = ins.reason;
+              const matches =
+                expected !== undefined
+                  ? (v: string) => sameText(v, expected)
+                  : (v: string) =>
+                      normalizeNewlines(v).includes(normalizeNewlines(input.text)) &&
+                      (beforeValue === undefined || !sameText(v, beforeValue));
+              const expectedLength =
+                expected !== undefined
+                  ? expected.length
+                  : beforeValue !== undefined
+                    ? beforeValue.length + input.text.length
+                    : undefined;
+              return finish(method, matches, expectedLength, extra);
+            }
+            fallback = true;
+            fallbackReason = fallbackReason ?? ins?.reason;
+          } else {
+            fallback = false;
+          }
+
           if (before.supportedActions.includes("focus")) {
             await this.backend.act({
-              elementId: input.elementId,
+              elementId,
               action: "focus",
               amount: 1,
             });
           }
-          await this.backend.typeText(input.text, input.elementId);
-          const after = await this.backend.readElement(input.elementId).catch(() => null);
-          return ok({
-            length: input.text.length,
-            method: "keyboard",
-            targetElementId: input.elementId,
-            diff: diffElement(before, after),
-          });
+          if (trace) {
+            trace.method = "keyboard";
+            trace.fallback = fallback;
+          }
+          await this.backend.typeText(input.text, elementId);
+          const extra: Partial<TypeTextResult> = { fallback };
+          if (fallback && fallbackReason) {
+            extra.note = `Accessibility insertion unavailable (${fallbackReason}); used keyboard input.`;
+          }
+          const needle = normalizeNewlines(input.text);
+          return finish(
+            "keyboard",
+            (v) =>
+              normalizeNewlines(v).includes(needle) &&
+              (beforeValue === undefined || beforeValue === "" || !sameText(v, beforeValue)),
+            beforeValue !== undefined ? beforeValue.length + input.text.length : undefined,
+            extra,
+          );
         }
 
+        if (trace) trace.method = "keyboard";
         await this.backend.typeText(input.text);
         return ok({
           length: input.text.length,

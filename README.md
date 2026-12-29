@@ -83,10 +83,34 @@ await engine.dispose();
 
 ## Action Logs
 
-Every tool call is logged as JSONL under the per-user app data directory and automatically pruned after **7 days**:
+Every tool call is logged as JSONL under the per-user app data directory and automatically pruned after **7 days**. Logging never throws and never breaks tool execution.
 
 - Windows: `%LOCALAPPDATA%\desktop-a11y-mcp\logs`
 - macOS: `~/Library/Application Support/desktop-a11y-mcp/logs`
+
+Files are named `actions-YYYY-MM-DD.jsonl` (UTC date).
+
+### Fields
+
+Every entry includes `timestamp`, `kind` (`tool` or `helper`), `sessionId` (one id per server process, so entries from one run can be grouped), `version` (package version), `platform` and `os`.
+
+Tool entries (`kind: "tool"`) also include:
+
+- `tool`, `target`, `ok`, `durationMs`, and on failure `errorCode` / `errorMessage`; `screenshotId` for screenshots.
+- `method`: the input method actually used, for example `set_value`, `selected_text`, `accessibility` or `keyboard`.
+- `fallback`: `true` when the preferred accessibility method was unavailable and another method was used.
+- `verification` (text tools): `verified`, `matched`, `expectedLength`, `actualLength`.
+- `text`: for text arguments (`type_text` text, `act` `set_value` value), the character `length` and a masked `preview` (`***`).
+
+Helper entries (`kind: "helper"`) record native helper lifecycle events in `event`: `helper_compile_start`, `helper_compile_end` (with `durationMs`, `cacheHit`, `ok`), `helper_process_start` (with `pid`), `helper_process_exit` (with `exitCode`, `signal`, and `expected` for shutdown), `helper_process_error`, `helper_stderr` (one line, bounded length), `helper_restart`, and `helper_timeout` (with `method` and `timeoutMs`).
+
+### Privacy
+
+By default, typed or set text is **not** logged raw, because a value could be a password: only its length and a fully masked preview are recorded, and tool arguments and results are not written.
+
+### Debug level
+
+Set `DESKTOP_A11Y_LOG_LEVEL=debug` or start the server with `--log-level debug` to also record full tool `args` and `result` in each tool entry. Image data (for example screenshot `base64Png`) is always omitted. The CLI flag overrides the environment variable. Use debug logs only while diagnosing, because they contain the text that was typed or set.
 
 ## License
 

@@ -497,6 +497,54 @@ func performAct(_ p: [String: Any]) throws -> [String: Any] {
   }
 }
 
+func insertTextAtSelection(_ p: [String: Any]) throws -> [String: Any] {
+  try requireAccessibility()
+  guard let elementId = p["elementId"] as? String, !elementId.isEmpty else {
+    throw HelperError("INVALID_INPUT", "elementId is required for insert_text.")
+  }
+  guard let el = elementCache[elementId] else {
+    throw HelperError("ELEMENT_STALE", "Element not found.")
+  }
+  var roleRef: CFTypeRef?
+  if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) != .success {
+    elementCache.removeValue(forKey: elementId)
+    throw HelperError("ELEMENT_STALE", "Element is no longer available.")
+  }
+  let text = (p["text"] as? String) ?? ""
+  let selectedTextAttr = kAXSelectedTextAttribute as String
+  guard axIsSettable(el, selectedTextAttr) else {
+    return ["inserted": false, "reason": "AXSelectedText is not settable on this element"]
+  }
+
+  let before = axCopyAttr(el, kAXValueAttribute) as? String
+  var expected: String? = nil
+  var position = "caret"
+  if let before = before,
+     let rangeObj = axCopyAttr(el, kAXSelectedTextRangeAttribute),
+     CFGetTypeID(rangeObj) == AXValueGetTypeID() {
+    var range = CFRange(location: 0, length: 0)
+    if AXValueGetValue((rangeObj as! AXValue), .cfRange, &range) {
+      let units = Array(before.utf16)
+      let loc = range.location
+      let len = range.length
+      if loc >= 0 && len >= 0 && loc + len <= units.count {
+        let prefix = String(decoding: units[0..<loc], as: UTF16.self)
+        let suffix = String(decoding: units[(loc + len)...], as: UTF16.self)
+        expected = prefix + text + suffix
+        position = len > 0 ? "selection" : "caret"
+      }
+    }
+  }
+
+  let err = AXUIElementSetAttributeValue(el, selectedTextAttr as CFString, text as CFTypeRef)
+  if err != .success {
+    return ["inserted": false, "reason": "Setting AXSelectedText failed with code \(err.rawValue)"]
+  }
+  var result: [String: Any] = ["inserted": true, "method": "selected_text", "position": position]
+  if let e = expected { result["expectedValue"] = e }
+  return result
+}
+
 func typeUnicodeText(_ text: String) throws {
   try requireAccessibility()
   let utf16 = Array(text.utf16)
@@ -825,6 +873,8 @@ while let line = readLine(strippingNewline: true) {
     case "type_text":
       try typeUnicodeText((p["text"] as? String) ?? "")
       result = ["ok": true]
+    case "insert_text":
+      result = try insertTextAtSelection(p)
     case "press_keys":
       try pressKeys(p)
       result = ["ok": true]

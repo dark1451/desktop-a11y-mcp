@@ -4,10 +4,30 @@ import { access, mkdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { HelperLogEvent } from "../logging/action-logger.js";
 import { createFailure, DesktopToolError } from "../model/errors.js";
 import type { ErrorCode } from "../model/types.js";
 
 const execFileAsync = promisify(execFile);
+
+export type HelperEventListener = (event: HelperLogEvent) => void;
+
+let defaultListener: HelperEventListener | undefined;
+
+/** Sets the process-wide listener for native helper lifecycle events (used by the engine's logger). */
+export function setHelperEventListener(listener: HelperEventListener | undefined): void {
+  defaultListener = listener;
+}
+
+function emit(listener: HelperEventListener | undefined, event: HelperLogEvent): void {
+  listener = listener ?? defaultListener;
+  if (!listener) return;
+  try {
+    listener(event);
+  } catch {
+    // Logging must never break helper operation.
+  }
+}
 
 export interface HelperRpcResponse<T = unknown> {
   id: number;
@@ -26,6 +46,7 @@ export interface HelperCompileSpec {
   sourcePath: string;
   binaryExtension: string;
   compile: (sourcePath: string, outputPath: string) => Promise<{ command: string; args: string[] }>;
+  onEvent?: HelperEventListener;
 }
 
 const VALID_ERROR_CODES = new Set<ErrorCode>([
@@ -77,9 +98,22 @@ export async function ensureCompiledHelper(spec: HelperCompileSpec): Promise<str
   const outputPath = path.join(cacheDir, `${spec.cacheKeyPrefix}-${hash}${spec.binaryExtension}`);
 
   if (await fileExists(outputPath)) {
+    emit(spec.onEvent, {
+      event: "helper_compile_end",
+      helper: spec.cacheKeyPrefix,
+      cacheHit: true,
+      durationMs: 0,
+      ok: true,
+    });
     return outputPath;
   }
 
+  const compileStarted = performance.now();
+  emit(spec.onEvent, {
+    event: "helper_compile_start",
+    helper: spec.cacheKeyPrefix,
+    cacheHit: false,
+  });
   const { command, args } = await spec.compile(spec.sourcePath, outputPath);
   try {
     await execFileAsync(command, args, { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
@@ -88,6 +122,14 @@ export async function ensureCompiledHelper(spec: HelperCompileSpec): Promise<str
       err instanceof Error
         ? `${err.message}${"stderr" in err && typeof err.stderr === "string" && err.stderr ? `\n${err.stderr}` : ""}`
         : String(err);
+    emit(spec.onEvent, {
+      event: "helper_compile_end",
+      helper: spec.cacheKeyPrefix,
+      cacheHit: false,
+      durationMs: Math.round(performance.now() - compileStarted),
+      ok: false,
+      message: detail.trim(),
+    });
     throw new DesktopToolError(
       createFailure(
         "BACKEND_UNAVAILABLE",
@@ -95,6 +137,13 @@ export async function ensureCompiledHelper(spec: HelperCompileSpec): Promise<str
       ),
     );
   }
+  emit(spec.onEvent, {
+    event: "helper_compile_end",
+    helper: spec.cacheKeyPrefix,
+    cacheHit: false,
+    durationMs: Math.round(performance.now() - compileStarted),
+    ok: true,
+  });
 
   return outputPath;
 }
@@ -105,6 +154,9 @@ export class NdjsonHelperClient {
   private startPromise: Promise<void> | null = null;
   private nextId = 1;
   private buffer = "";
+  private stderrBuffer = "";
+  private startCount = 0;
+  private disposing = false;
   private readonly pending = new Map<
     number,
     {
@@ -126,6 +178,9 @@ export class NdjsonHelperClient {
       return this.startPromise;
     }
     this.startPromise = (async () => {
+      if (this.startCount > 0) {
+        emit(this.spec.onEvent, { event: "helper_restart", helper: this.spec.cacheKeyPrefix });
+      }
       const binPath = await ensureCompiledHelper(this.spec);
       const proc = spawn(binPath, [], {
         stdio: ["pipe", "pipe", "pipe"],
@@ -133,6 +188,32 @@ export class NdjsonHelperClient {
       });
       this.proc = proc;
       this.buffer = "";
+      this.stderrBuffer = "";
+      this.startCount += 1;
+      const helperName = this.spec.cacheKeyPrefix;
+      emit(this.spec.onEvent, {
+        event: "helper_process_start",
+        helper: helperName,
+        ...(proc.pid !== undefined ? { pid: proc.pid } : {}),
+      });
+
+      proc.stderr.on("data", (chunk: Buffer) => {
+        this.stderrBuffer += chunk.toString("utf8");
+        const lines = this.stderrBuffer.split(/\r?\n/);
+        this.stderrBuffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          emit(this.spec.onEvent, { event: "helper_stderr", helper: helperName, message: line });
+        }
+        if (this.stderrBuffer.length > 2000) {
+          emit(this.spec.onEvent, {
+            event: "helper_stderr",
+            helper: helperName,
+            message: this.stderrBuffer,
+          });
+          this.stderrBuffer = "";
+        }
+      });
 
       proc.stdout.on("data", (chunk: Buffer) => {
         this.buffer += chunk.toString("utf8");
@@ -170,8 +251,16 @@ export class NdjsonHelperClient {
         }
       });
 
-      proc.on("exit", (code) => {
+      proc.on("exit", (code, signal) => {
         this.proc = null;
+        emit(this.spec.onEvent, {
+          event: "helper_process_exit",
+          helper: helperName,
+          exitCode: code,
+          signal: signal ?? null,
+          expected: this.disposing,
+          ...(proc.pid !== undefined ? { pid: proc.pid } : {}),
+        });
         for (const [id, entry] of this.pending) {
           clearTimeout(entry.timer);
           entry.reject(
@@ -188,6 +277,11 @@ export class NdjsonHelperClient {
 
       proc.on("error", (err) => {
         this.proc = null;
+        emit(this.spec.onEvent, {
+          event: "helper_process_error",
+          helper: helperName,
+          message: err.message,
+        });
         for (const [id, entry] of this.pending) {
           clearTimeout(entry.timer);
           entry.reject(
@@ -224,6 +318,12 @@ export class NdjsonHelperClient {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        emit(this.spec.onEvent, {
+          event: "helper_timeout",
+          helper: this.spec.cacheKeyPrefix,
+          method,
+          timeoutMs,
+        });
         reject(
           new DesktopToolError(
             createFailure(
@@ -259,6 +359,7 @@ export class NdjsonHelperClient {
   }
 
   async dispose(): Promise<void> {
+    this.disposing = true;
     const proc = this.proc;
     this.proc = null;
     if (proc && !proc.killed && proc.exitCode === null) {

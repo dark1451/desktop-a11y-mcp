@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { createDesktopEngine } from "../engine/desktop-engine.js";
+import { type LogLevel, resolveLogLevel } from "../logging/action-logger.js";
 import { createDesktopMcpServer } from "../mcp/server.js";
 
 function readPackageVersion(): string {
@@ -17,10 +18,16 @@ function readPackageVersion(): string {
   }
 }
 
-function parseArgs(argv: string[]): { help: boolean; version: boolean; logDir?: string } {
+function parseArgs(argv: string[]): {
+  help: boolean;
+  version: boolean;
+  logDir?: string;
+  logLevel?: string;
+} {
   let help = false;
   let version = false;
   let logDir: string | undefined;
+  let logLevel: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -28,6 +35,14 @@ function parseArgs(argv: string[]): { help: boolean; version: boolean; logDir?: 
       help = true;
     } else if (arg === "-v" || arg === "--version") {
       version = true;
+    } else if (arg === "--log-level") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) {
+        logLevel = next;
+        i += 1;
+      }
+    } else if (arg?.startsWith("--log-level=")) {
+      logLevel = arg.slice("--log-level=".length);
     } else if (arg === "--log-dir") {
       const next = argv[i + 1];
       if (next && !next.startsWith("-")) {
@@ -37,7 +52,12 @@ function parseArgs(argv: string[]): { help: boolean; version: boolean; logDir?: 
     }
   }
 
-  return { help, version, ...(logDir !== undefined ? { logDir } : {}) };
+  return {
+    help,
+    version,
+    ...(logDir !== undefined ? { logDir } : {}),
+    ...(logLevel !== undefined ? { logLevel } : {}),
+  };
 }
 
 async function main(): Promise<void> {
@@ -58,6 +78,8 @@ async function main(): Promise<void> {
         "",
         "Options:",
         "  --log-dir <dir>   Override action log directory (default: per-user app data dir)",
+        "  --log-level <lvl> Action log level: info (default) or debug (logs full tool arguments",
+        "                    and results except image data). Overrides DESKTOP_A11Y_LOG_LEVEL.",
         "  -v, --version     Print version",
         "  -h, --help        Print this help",
         "",
@@ -66,8 +88,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  const logLevel: LogLevel = resolveLogLevel(args.logLevel);
   const engine = createDesktopEngine({
-    loggerOptions: args.logDir ? { logDir: args.logDir } : undefined,
+    loggerOptions: {
+      ...(args.logDir ? { logDir: args.logDir } : {}),
+      logLevel,
+      version: pkgVersion,
+    },
   });
   const server = createDesktopMcpServer(engine, {
     name: "desktop-a11y-mcp",

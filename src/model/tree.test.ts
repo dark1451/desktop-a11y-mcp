@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { diffElement, isSparseAccessibilityTree, pruneTree, summarizeElement } from "./tree.js";
+import {
+  deepEqualUnordered,
+  diffElement,
+  isSparseAccessibilityTree,
+  pruneTree,
+  summarizeElement,
+} from "./tree.js";
 import type { ElementNode } from "./types.js";
 
 function makeSampleTree(): ElementNode[] {
@@ -146,5 +152,48 @@ describe("diffElement", () => {
       supportedActions: ["press"],
     });
     expect(diffElement(el, el).changed).toBe(false);
+  });
+});
+
+describe("diffElement bounds key order", () => {
+  const base = {
+    elementId: "w1",
+    name: "Window",
+    role: "window" as const,
+    states: ["enabled" as const],
+    supportedActions: [],
+  };
+
+  it("does not report bounds as changed when only the key order differs", () => {
+    const before = { ...base, bounds: { x: 10, y: 20, width: 300, height: 200 } };
+    const after = { ...base, bounds: { height: 200, width: 300, y: 20, x: 10 } };
+    const diff = diffElement(before, after);
+    expect(diff.changed).toBe(false);
+    expect(diff.changes).toEqual([]);
+  });
+
+  it("reports bounds as changed when a numeric value differs", () => {
+    const before = { ...base, bounds: { x: 10, y: 20, width: 300, height: 200 } };
+    const after = { ...base, bounds: { height: 200, width: 301, y: 20, x: 10 } };
+    const diff = diffElement(before, after);
+    expect(diff.changed).toBe(true);
+    expect(diff.changes.map((c) => c.field)).toEqual(["bounds"]);
+  });
+
+  it("reports bounds as changed when bounds appear or disappear", () => {
+    const before = { ...base };
+    const after = { ...base, bounds: { x: 0, y: 0, width: 1, height: 1 } };
+    expect(diffElement(before, after).changed).toBe(true);
+  });
+
+  it("compares object values independently of key order", () => {
+    expect(
+      deepEqualUnordered(
+        { a: 1, b: { c: 2, d: [1, { e: 3, f: 4 }] } },
+        { b: { d: [1, { f: 4, e: 3 }], c: 2 }, a: 1 },
+      ),
+    ).toBe(true);
+    expect(deepEqualUnordered({ a: 1 }, { a: 2 })).toBe(false);
+    expect(deepEqualUnordered([1, 2], [2, 1])).toBe(false);
   });
 });
