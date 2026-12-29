@@ -33,7 +33,7 @@ export function pruneTree(roots: ElementNode[], options: TreeFilterOptions): Pru
   let totalVisited = 0;
   let returnedCount = 0;
   let truncated = false;
-  let lastIncludedId: string | undefined;
+  const omittedBranchIds: string[] = [];
 
   function walk(nodes: ElementNode[], depth: number): ElementNode[] {
     const out: ElementNode[] = [];
@@ -41,6 +41,7 @@ export function pruneTree(roots: ElementNode[], options: TreeFilterOptions): Pru
       totalVisited += 1;
       if (returnedCount >= options.maxElements) {
         truncated = true;
+        if (omittedBranchIds.length < 3) omittedBranchIds.push(node.elementId);
         break;
       }
 
@@ -58,16 +59,17 @@ export function pruneTree(roots: ElementNode[], options: TreeFilterOptions): Pru
           prunedChildren = walk(node.children, depth + 1);
         } else {
           truncated = true;
+          if (omittedBranchIds.length < 3) omittedBranchIds.push(node.elementId);
         }
       }
 
       if (matchesRole) {
         if (returnedCount >= options.maxElements) {
           truncated = true;
+          if (omittedBranchIds.length < 3) omittedBranchIds.push(node.elementId);
           break;
         }
         returnedCount += 1;
-        lastIncludedId = node.elementId;
         const copy: ElementNode = {
           elementId: node.elementId,
           name: node.name,
@@ -95,9 +97,11 @@ export function pruneTree(roots: ElementNode[], options: TreeFilterOptions): Pru
     truncated,
   };
   if (truncated) {
-    result.continueHint = lastIncludedId
-      ? `Tree was truncated at maxElements=${options.maxElements} or maxDepth=${options.maxDepth}. Call read_tree with rootElementId="${lastIncludedId}", or filter by roles, or use find_elements.`
-      : `Tree was truncated. Narrow the query with roles, a larger maxDepth/maxElements, or find_elements.`;
+    const branchHint =
+      omittedBranchIds.length > 0
+        ? ` Inspect omitted subtrees via rootElementId (e.g. "${omittedBranchIds[0]}"),`
+        : "";
+    result.continueHint = `Tree was truncated at maxElements=${options.maxElements} or maxDepth=${options.maxDepth}.${branchHint} increase maxElements/maxDepth, filter by roles, or use find_elements.`;
   }
   return result;
 }

@@ -158,7 +158,7 @@ export class DesktopEngine {
           roles: input.roles,
           visibleOnly: input.visibleOnly,
         });
-        const sparsity = isSparseAccessibilityTree(pruned.elements);
+        const sparsity = isSparseAccessibilityTree(raw.elements);
         const result: TreeReadResult = {
           window: raw.window,
           elements: pruned.elements,
@@ -275,13 +275,17 @@ export class DesktopEngine {
         });
 
         let after: ElementSummary | null = null;
+        let verificationError: string | undefined;
         try {
           after = await this.backend.readElement(input.elementId);
-        } catch {
-          after = null;
+        } catch (err) {
+          verificationError = err instanceof Error ? err.message : String(err);
         }
 
-        const diff = diffElement(before, after);
+        const diff =
+          verificationError !== undefined
+            ? { changed: false, changes: [] }
+            : diffElement(before, after);
         const result: ActResult = {
           elementId: input.elementId,
           action: input.action,
@@ -289,6 +293,7 @@ export class DesktopEngine {
           diff,
         };
         if (after) result.after = after;
+        if (verificationError !== undefined) result.verificationError = verificationError;
         return ok(result);
       },
     );
@@ -314,7 +319,12 @@ export class DesktopEngine {
               `Element "${input.elementId}" is disabled and cannot receive text.`,
             );
           }
-          if (input.preferSetValue && before.supportedActions.includes("set_value")) {
+          const isFieldEmpty = before.value === undefined || before.value.length === 0;
+          if (
+            input.preferSetValue &&
+            before.supportedActions.includes("set_value") &&
+            (input.mode === "replace" || isFieldEmpty)
+          ) {
             await this.backend.act({
               elementId: input.elementId,
               action: "set_value",

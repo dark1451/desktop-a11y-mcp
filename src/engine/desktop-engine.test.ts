@@ -278,4 +278,88 @@ describe("DesktopEngine", () => {
     }
     expect(typedTexts).toEqual([]);
   });
+
+  it("preserves existing field text by using keyboard insert mode when field is non-empty", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, elements, typedTexts } = createMockBackend();
+    elements.set("txt-note", {
+      elementId: "txt-note",
+      name: "Editor",
+      role: "text_input",
+      value: "existing ",
+      states: ["enabled"],
+      supportedActions: ["set_value", "focus"],
+    });
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.typeText({ elementId: "txt-note", text: "more" });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.method).toBe("keyboard");
+    }
+    expect(typedTexts).toEqual(["more"]);
+
+    const replaced = await engine.typeText({
+      elementId: "txt-note",
+      text: "fresh",
+      mode: "replace",
+    });
+    expect(replaced.ok).toBe(true);
+    if (replaced.ok) {
+      expect(replaced.data.method).toBe("set_value");
+    }
+  });
+
+  it("accepts negative multi-monitor coordinates in screen coordinateSpace", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, pointerCalls } = createMockBackend();
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.pointer({
+      action: "click",
+      x: -300,
+      y: -50,
+      coordinateSpace: "screen",
+    });
+    expect(res.ok).toBe(true);
+    expect(pointerCalls[0]?.screenX).toBe(-300);
+    expect(pointerCalls[0]?.screenY).toBe(-50);
+  });
+
+  it("judges accessibility sparsity on the unpruned tree even when role filter yields empty", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend } = createMockBackend();
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.readTree({ roles: ["slider"] });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.returnedCount).toBe(0);
+      expect(res.data.visionFallbackRecommended).toBe(false);
+    }
+  });
+
+  it("reports verificationError instead of false removal when post-action readElement throws", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend } = createMockBackend();
+    let reads = 0;
+    const origRead = backend.readElement.bind(backend);
+    backend.readElement = async (id: string) => {
+      reads += 1;
+      if (reads === 2) throw new Error("transient IPC timeout");
+      return origRead(id);
+    };
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.act({ elementId: "btn-save", action: "press" });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.diff.changed).toBe(false);
+      expect(res.data.verificationError).toContain("transient IPC timeout");
+    }
+  });
 });

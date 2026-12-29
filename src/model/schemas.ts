@@ -43,6 +43,7 @@ export const typeTextInputSchema = z.object({
   text: z.string().min(1),
   elementId: z.string().min(1).optional(),
   preferSetValue: z.boolean().optional().default(true),
+  mode: z.enum(["insert", "replace"]).optional().default("insert"),
 });
 
 export const pressKeysInputSchema = z.object({
@@ -75,8 +76,8 @@ export const screenshotInputSchema = z.object({
   windowId: z.string().min(1).optional(),
   region: z
     .object({
-      x: z.number().int().min(0),
-      y: z.number().int().min(0),
+      x: z.number().int(),
+      y: z.number().int(),
       width: z.number().int().min(1),
       height: z.number().int().min(1),
     })
@@ -85,10 +86,10 @@ export const screenshotInputSchema = z.object({
 
 export const pointerInputSchema = z.object({
   action: z.enum(POINTER_ACTIONS),
-  x: z.number().min(0),
-  y: z.number().min(0),
-  toX: z.number().min(0).optional(),
-  toY: z.number().min(0).optional(),
+  x: z.number(),
+  y: z.number(),
+  toX: z.number().optional(),
+  toY: z.number().optional(),
   direction: z.enum(SCROLL_DIRECTIONS).optional(),
   amount: z.number().int().min(1).max(50).optional().default(3),
   screenshotId: z.string().min(1).optional(),

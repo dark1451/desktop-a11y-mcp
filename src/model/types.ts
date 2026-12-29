@@ -139,6 +139,7 @@ export interface ActResult {
   usedCursor: boolean;
   diff: ElementDiff;
   after?: ElementSummary;
+  verificationError?: string;
 }
 
 export interface TypeTextResult {

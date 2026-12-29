@@ -14,6 +14,8 @@ const required = [
   "README.md",
   "CHANGELOG.md",
   "LICENSE",
+  "native/windows/DesktopControlWin.cs",
+  "native/macos/DesktopControlMac.swift",
   "plugin.json",
   ".cursor-plugin/plugin.json",
   ".mcp.json",

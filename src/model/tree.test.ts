@@ -79,7 +79,7 @@ describe("pruneTree", () => {
     });
     expect(res.truncated).toBe(true);
     expect(res.returnedCount).toBe(2);
-    expect(res.continueHint).toContain("read_tree");
+    expect(res.continueHint).toContain("rootElementId");
   });
 
   it("truncates when maxDepth is reached", () => {
