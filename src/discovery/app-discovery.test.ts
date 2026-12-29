@@ -256,3 +256,65 @@ describe("find_app and open verification", () => {
     expect(res.ok && res.data.status).toBe("unverified");
   });
 });
+
+describe("resolved existing applications", () => {
+  async function check(
+    target: string,
+    window: WindowInfo,
+    names: string[],
+  ): Promise<string | undefined> {
+    const { backend } = launchBackend(() => [window]);
+    backend.listWindows = async () => [window];
+    const engine = createDesktopEngine({
+      backend,
+      loggerOptions: { logDir: await tempLogDir() },
+      processSnapshot: async () => [{ pid: 1, name: window.appName + ".exe" }],
+      resolveLaunchNames: async () => names,
+      openPollIntervalMs: 5,
+    });
+    const res = await engine.open({ target, verifyTimeoutMs: 20 });
+    await engine.dispose();
+    return res.ok ? res.data.status : undefined;
+  }
+
+  it.each([
+    ["C:\\Apps\\Editor\\Uninstall.lnk", "Editor"],
+    ["D:\\tools\\EditorPlus\\patcher.exe", "Editor"],
+    ["shell:AppsFolder\\Vendor.EditorTools_abc!App", "Editor"],
+  ])("does not treat an unrelated substring as already running: %s", async (target, app) => {
+    expect(await check(target, win("w", app, "Existing window"), [])).toBe("not_observed");
+  });
+
+  it("matches a localized shortcut to its resolved executable", async () => {
+    expect(await check("C:\\Start\\메모장.lnk", win("w", "Notepad", "문서"), ["Notepad"])).toBe(
+      "already_running",
+    );
+  });
+
+  it("matches a packaged app to its manifest executable", async () => {
+    expect(
+      await check(
+        "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        win("w", "CalculatorApp", "계산기"),
+        ["계산기", "CalculatorApp"],
+      ),
+    ).toBe("already_running");
+  });
+
+  it("matches a macOS bundle to its localized application name", async () => {
+    expect(
+      await check("/System/Applications/TextEdit.app", win("w", "텍스트 편집기", "문서"), [
+        "TextEdit",
+        "텍스트 편집기",
+      ]),
+    ).toBe("already_running");
+  });
+
+  it("does not match a resolved app against a different process", async () => {
+    expect(
+      await check("C:\\Start\\Browser Tools.lnk", win("w", "Browser", "Existing window"), [
+        "BrowserTools",
+      ]),
+    ).toBe("not_observed");
+  });
+});

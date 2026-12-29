@@ -16,6 +16,7 @@ import {
   readInternetShortcutUrl,
   snapshotProcesses,
 } from "../discovery/app-discovery.js";
+import { resolveLaunchNames } from "../discovery/launch-target.js";
 import { ActionLogger, type ActionLoggerOptions, maskText } from "../logging/action-logger.js";
 import { DesktopToolError, fail, ok } from "../model/errors.js";
 import {
@@ -64,6 +65,8 @@ export interface DesktopEngineOptions {
   appCatalog?: () => Promise<AppCatalogEntry[]>;
   /** Override process listing used by open verification (tests). */
   processSnapshot?: () => Promise<ProcessSnapshotEntry[]>;
+  /** Resolve names behind shortcuts and packaged apps (tests). */
+  resolveLaunchNames?: (target: string) => Promise<string[]>;
   /** Poll interval for open verification. */
   openPollIntervalMs?: number;
 }
@@ -168,21 +171,23 @@ function findNewWindows(
 /**
  * Fallback for targets whose name differs from the window (shortcuts, bundles, packaged app ids):
  * a window counts as already running when its process was running before the launch and the
- * process name (without extension) appears in the target.
+ * exact name of the resolved application matches that window.
  */
-function findExistingProcessWindow(
+function findResolvedWindow(
   windows: WindowInfo[],
   beforePids: Set<number>,
-  target: string,
+  names: string[],
 ): WindowInfo | undefined {
-  const t = target.toLowerCase().replace(/\s+/g, "");
-  return windows.find((w) => {
-    if (w.pid === undefined || !beforePids.has(w.pid)) return false;
+  const previous = windows.filter((w) => w.pid !== undefined && beforePids.has(w.pid));
+  return previous.find((w) => {
     const app = (w.appName ?? "")
       .toLowerCase()
       .replace(/\.exe$/, "")
       .replace(/\s+/g, "");
-    return app.length >= 3 && t.includes(app);
+    return names.some((name) => {
+      const n = name.toLowerCase().replace(/\s+/g, "");
+      return n.length > 0 && (app === n || findExistingWindow([w], name) !== undefined);
+    });
   });
 }
 
@@ -214,6 +219,7 @@ export class DesktopEngine {
   private readonly appCatalog: (() => Promise<AppCatalogEntry[]>) | undefined;
   private readonly processSnapshot: () => Promise<ProcessSnapshotEntry[]>;
   private readonly openPollIntervalMs: number;
+  private readonly resolveLaunchNames: (target: string) => Promise<string[]>;
 
   constructor(options: DesktopEngineOptions = {}) {
     this.backend = options.backend ?? selectBackend();
@@ -225,6 +231,12 @@ export class DesktopEngine {
     this.processSnapshot =
       options.processSnapshot ?? (() => snapshotProcesses(this.backend.platform));
     this.openPollIntervalMs = options.openPollIntervalMs ?? 250;
+    this.resolveLaunchNames =
+      options.resolveLaunchNames ??
+      (async (target: string) =>
+        this.backend.platform === process.platform
+          ? resolveLaunchNames(target, this.backend.platform)
+          : []);
     setHelperEventListener((event) => {
       void this.logger.logHelper(event);
     });
@@ -824,9 +836,11 @@ export class DesktopEngine {
             hint: "The target was handed to a registered URL or protocol handler. No new window or process was observed; check with list_windows whether the handler or the intended app appeared.",
           });
         }
-        const existing =
-          findExistingWindow(latestWindows, input.target) ??
-          findExistingProcessWindow(latestWindows, beforePids, input.target);
+        let existing = findExistingWindow(latestWindows, input.target);
+        if (!existing && latestWindows.length > 0) {
+          const names = await this.resolveLaunchNames(input.target).catch(() => [] as string[]);
+          existing = findResolvedWindow(latestWindows, beforePids, names);
+        }
         if (existing) {
           if (trace) trace.method = "already_running";
           return ok({
