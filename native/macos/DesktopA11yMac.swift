@@ -440,6 +440,8 @@ func performAct(_ p: [String: Any]) throws -> [String: Any] {
     if err != .success {
       throw HelperError("ACTION_FAILED", "AXSetValue failed with code \(err.rawValue).")
     }
+    // Leave the caret at the end of the new value so a following insert appends there.
+    setSelectedRange(el, location: val.utf16.count, length: 0)
     return ["usedCursor": false]
   case "select":
     let err = AXUIElementSetAttributeValue(el, kAXSelectedAttribute as CFString, kCFBooleanTrue)
@@ -500,6 +502,13 @@ func performAct(_ p: [String: Any]) throws -> [String: Any] {
   }
 }
 
+func setSelectedRange(_ el: AXUIElement, location: Int, length: Int) {
+  guard axIsSettable(el, kAXSelectedTextRangeAttribute) else { return }
+  var range = CFRange(location: location, length: length)
+  guard let value = AXValueCreate(.cfRange, &range) else { return }
+  AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, value)
+}
+
 func insertTextAtSelection(_ p: [String: Any]) throws -> [String: Any] {
   try requireAccessibility()
   guard let elementId = p["elementId"] as? String, !elementId.isEmpty else {
@@ -526,6 +535,7 @@ func insertTextAtSelection(_ p: [String: Any]) throws -> [String: Any] {
 
   let before = axCopyAttr(el, kAXValueAttribute) as? String
   var expected: String? = nil
+  var caretAfterInsert: Int? = nil
   var position = "caret"
   if let before = before,
      let rangeObj = axCopyAttr(el, kAXSelectedTextRangeAttribute),
@@ -539,6 +549,7 @@ func insertTextAtSelection(_ p: [String: Any]) throws -> [String: Any] {
         let prefix = String(decoding: units[0..<loc], as: UTF16.self)
         let suffix = String(decoding: units[(loc + len)...], as: UTF16.self)
         expected = prefix + text + suffix
+        caretAfterInsert = loc + text.utf16.count
         position = len > 0 ? "selection" : "caret"
       }
     }
@@ -547,6 +558,10 @@ func insertTextAtSelection(_ p: [String: Any]) throws -> [String: Any] {
   let err = AXUIElementSetAttributeValue(el, selectedTextAttr as CFString, text as CFTypeRef)
   if err != .success {
     return ["inserted": false, "reason": "Setting AXSelectedText failed with code \(err.rawValue)"]
+  }
+  // Keep the caret right after the inserted text, in case the control does not move it there.
+  if caretAfterInsert != nil {
+    setSelectedRange(el, location: caretAfterInsert!, length: 0)
   }
   var result: [String: Any] = ["inserted": true, "method": "selected_text", "position": position]
   if let e = expected { result["expectedValue"] = e }

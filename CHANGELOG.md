@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.2] - 2026-12-29
+
+### Fixed
+
+- Windows: `ValuePattern.SetValue` moves the caret to the start of the text in some controls (observed in Windows 11 Notepad), so a following `type_text` insert landed at the start. After `set_value` the caret is now placed at the end of the new value, and after an accessibility insert it is placed right after the inserted text, through `TextPattern` selection.
+- macOS: after `set_value` the caret is placed at the end of the new value, and after an `AXSelectedText` insert it is placed right after the inserted text, through `AXSelectedTextRange`.
+
 ## [0.1.1] - 2026-12-29
 
 ### Fixed
