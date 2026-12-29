@@ -410,7 +410,7 @@ export class DesktopEngine {
             );
           }
           const supportsSetValue = before.supportedActions.includes("set_value");
-          const isKnownEmpty = before.value === "";
+          const isKnownEmpty = before.value === "" && !before.states.includes("password");
           const beforeValue = before.value;
 
           const finish = async (
