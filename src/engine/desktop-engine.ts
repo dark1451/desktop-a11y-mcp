@@ -119,6 +119,31 @@ function sleep(ms: number): Promise<void> {
 /** Processes spawned by the process snapshot itself (Windows tasklist and its console host, macOS ps). */
 const SNAPSHOT_PROCESS_NAMES = new Set(["tasklist.exe", "conhost.exe", "ps"]);
 
+function windowKey(w: WindowInfo): string {
+  return [w.pid ?? "", w.appName ?? "", w.title ?? ""].join("|");
+}
+
+function countWindowKeys(windows: WindowInfo[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const w of windows) {
+    const k = windowKey(w);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function findNewWindows(windows: WindowInfo[], before: Map<string, number>): WindowInfo[] {
+  const remaining = new Map(before);
+  const out: WindowInfo[] = [];
+  for (const w of windows) {
+    const k = windowKey(w);
+    const n = remaining.get(k) ?? 0;
+    if (n > 0) remaining.set(k, n - 1);
+    else out.push(w);
+  }
+  return out;
+}
+
 function targetStem(target: string): string {
   const base = target.split(/[\\/]/).pop() ?? target;
   return base
@@ -133,9 +158,9 @@ function findExistingWindow(windows: WindowInfo[], target: string): WindowInfo |
   return windows.find((w) => {
     const app = (w.appName ?? "").toLowerCase().replace(/\s+/g, "");
     const title = (w.title ?? "").toLowerCase().replace(/\s+/g, "");
+    // Exact app-name match, or a title that is the app name or ends with it ("Doc - App").
     return (
-      (app.length > 0 && (app === stem || app.includes(stem) || stem.includes(app))) ||
-      title.includes(stem)
+      app === stem || title === stem || title.endsWith(`-${stem}`) || title.endsWith(`—${stem}`)
     );
   });
 }
@@ -683,11 +708,11 @@ export class DesktopEngine {
         const handedOff =
           isHandlerUrl(input.target) || (shortcutUrl !== undefined && isHandlerUrl(shortcutUrl));
 
-        let beforeWindows: WindowInfo[] = [];
-        let beforeProcs: ProcessSnapshotEntry[] = [];
+        let beforeWindows: WindowInfo[] | undefined = [];
+        let beforeProcs: ProcessSnapshotEntry[] | undefined = [];
         if (timeoutMs > 0) {
-          beforeWindows = await this.backend.listWindows(true).catch(() => []);
-          beforeProcs = await this.processSnapshot().catch(() => []);
+          beforeWindows = await this.backend.listWindows(true).catch(() => undefined);
+          beforeProcs = await this.processSnapshot().catch(() => undefined);
         }
 
         const res = await this.backend.open(input.target, input.args);
@@ -704,7 +729,20 @@ export class DesktopEngine {
           });
         }
 
-        const beforeWindowIds = new Set(beforeWindows.map((w) => w.windowId));
+        if (beforeWindows === undefined || beforeProcs === undefined) {
+          if (trace) trace.method = "unverified";
+          return ok({
+            target: res.target,
+            launched: res.launched,
+            status: "unverified",
+            verified: false,
+            hint: "The window or process list could not be read before launching, so the launch could not be verified.",
+          });
+        }
+
+        // Window ids can change between polls on some platforms, so windows are matched by
+        // process, app name, and title, counting duplicates.
+        const beforeWindowKeys = countWindowKeys(beforeWindows);
         const beforePids = new Set(beforeProcs.map((p) => p.pid));
         const started = performance.now();
         let newWindows: WindowInfo[] = [];
@@ -713,7 +751,7 @@ export class DesktopEngine {
         for (;;) {
           await sleep(this.openPollIntervalMs);
           latestWindows = await this.backend.listWindows(true).catch(() => latestWindows);
-          newWindows = latestWindows.filter((w) => !beforeWindowIds.has(w.windowId));
+          newWindows = findNewWindows(latestWindows, beforeWindowKeys);
           const procs = await this.processSnapshot().catch(() => []);
           newProcesses = procs.filter(
             (p) => !beforePids.has(p.pid) && !SNAPSHOT_PROCESS_NAMES.has(p.name.toLowerCase()),

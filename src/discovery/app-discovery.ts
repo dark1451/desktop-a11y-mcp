@@ -107,7 +107,12 @@ export function rankApps(
   const shortcutTargets = new Set<string>();
   const shortcutNames = new Set<string>();
   for (const e of catalog) {
-    if (e.kind === "shortcut" || e.kind === "url_shortcut" || e.kind === "packaged_app") {
+    if (
+      e.kind === "shortcut" ||
+      e.kind === "url_shortcut" ||
+      e.kind === "packaged_app" ||
+      (e.kind === "application" && e.source === "apps_folder")
+    ) {
       if (e.shortcutTarget) shortcutTargets.add(e.shortcutTarget.toLowerCase());
       shortcutNames.add(normalizeName(e.name));
     }
@@ -241,7 +246,7 @@ if ($appsFolder) {
     $p = [string]$it.Path
     if (-not $p) { continue }
     if ($p -match '^[a-zA-Z]:\\\\' -or $p -match '^\\\\\\\\') {
-      $entries.Add([ordered]@{ name = [string]$it.Name; launchTarget = $p; kind = 'shortcut'; source = 'apps_folder'; shortcutTarget = $p })
+      $entries.Add([ordered]@{ name = [string]$it.Name; launchTarget = $p; kind = 'application'; source = 'apps_folder'; shortcutTarget = $p })
     } elseif ($p -match '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
       $entries.Add([ordered]@{ name = [string]$it.Name; launchTarget = $p; kind = 'url_shortcut'; source = 'apps_folder'; shortcutTarget = $p })
     } else {
@@ -273,9 +278,8 @@ foreach ($root in $uninstallRoots) {
       if ($icon -match '\\.exe$') { $exe = $icon }
     }
     $loc = [string]$props.InstallLocation
-    if (-not $exe -and -not $loc) { continue }
+    if (-not $exe) { continue }
     $target = $exe
-    if (-not $target) { $target = $loc }
     $e = [ordered]@{ name = $dn; launchTarget = $target; kind = 'installed_program'; source = 'uninstall_registry' }
     if ($exe) { $e.shortcutTarget = $exe }
     if ($loc) { $e.installLocation = $loc }
@@ -292,7 +296,7 @@ foreach ($k in (Get-ChildItem -LiteralPath 'Registry::HKEY_CLASSES_ROOT')) {
   if ($cmd) {
     $c = $cmd.Trim()
     if ($c.StartsWith('"')) { $end = $c.IndexOf('"', 1); if ($end -gt 1) { $handler = $c.Substring(1, $end - 1) } }
-    else { $handler = ($c -split '\\s+')[0] }
+    else { $m = [regex]::Match($c, '^.*?\\.exe', 'IgnoreCase'); if ($m.Success) { $handler = $m.Value } else { $handler = ($c -split '\\s+')[0] } }
   }
   $e = [ordered]@{ name = $scheme; launchTarget = ($scheme + ':'); kind = 'protocol'; source = 'url_protocol'; protocol = $scheme }
   if ($handler) { $e.handler = $handler }
@@ -520,5 +524,7 @@ export async function readInternetShortcutUrl(target: string): Promise<string | 
 /** True when the target is a URL with a scheme (not a Windows drive path) handed to a registered handler. */
 export function isHandlerUrl(target: string): boolean {
   if (/^[a-zA-Z]:[\\/]/.test(target)) return false;
+  // shell: targets (for example shell:AppsFolder packaged apps) launch apps directly.
+  if (/^shell:/i.test(target)) return false;
   return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target);
 }
