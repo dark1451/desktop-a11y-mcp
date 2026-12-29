@@ -46,7 +46,7 @@ func requireAccessibility() throws {
     throw HelperError(
       "PERMISSION_DENIED",
       "macOS Accessibility permission is not granted for this process.",
-      hint: "Enable the terminal or Node app running desktop-control in System Settings, then retry.",
+      hint: "Enable the terminal or Node app running desktop-a11y in System Settings, then retry.",
       settingsLocation: accessibilitySettingsPath
     )
   }
@@ -630,7 +630,7 @@ func captureScreenshot(_ p: [String: Any]) throws -> [String: Any] {
     throw HelperError(
       "PERMISSION_DENIED",
       "macOS Screen Recording permission is not granted for this process.",
-      hint: "Enable the terminal or Node app running desktop-control in Screen & System Audio Recording, then restart it.",
+      hint: "Enable the terminal or Node app running desktop-a11y in Screen & System Audio Recording, then restart it.",
       settingsLocation: screenRecordingSettingsPath
     )
   }
@@ -778,7 +778,7 @@ func getStatus() -> [String: Any] {
         "settingsLocation": accessibilitySettingsPath,
         "note": axGranted
           ? "Accessibility permission is granted."
-          : "Enable the terminal or Node app running desktop-control in Accessibility settings.",
+          : "Enable the terminal or Node app running desktop-a11y in Accessibility settings.",
       ],
       "screenRecording": [
         "granted": srGranted,

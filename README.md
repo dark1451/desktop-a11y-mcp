@@ -1,4 +1,4 @@
-# desktop-control-mcp
+# desktop-a11y-mcp
 
 Accessibility-first desktop control engine and local stdio MCP server for **Windows** (UI Automation) and **macOS** (Accessibility / AX API).
 
@@ -23,9 +23,9 @@ Add to your MCP client configuration (e.g. Grok Build `mcp.json`):
 ```json
 {
   "mcpServers": {
-    "desktop-control": {
+    "desktop-a11y": {
       "command": "npx",
-      "args": ["-y", "desktop-control-mcp"]
+      "args": ["-y", "desktop-a11y-mcp"]
     }
   }
 }
@@ -34,15 +34,15 @@ Add to your MCP client configuration (e.g. Grok Build `mcp.json`):
 ### Global install
 
 ```bash
-npm install -g desktop-control-mcp
+npm install -g desktop-a11y-mcp
 ```
 
-Then register `desktop-control` as a stdio MCP server.
+Then register `desktop-a11y` as a stdio MCP server.
 
 ### Programmatic Engine Library
 
 ```ts
-import { createDesktopEngine } from "desktop-control-mcp";
+import { createDesktopEngine } from "desktop-a11y-mcp";
 
 const engine = createDesktopEngine();
 const windows = await engine.listWindows();
@@ -54,14 +54,14 @@ await engine.dispose();
 ### macOS
 
 1. **Accessibility** (required for reading trees, actions, and keyboard/pointer input):
-   - Open **System Settings > Privacy & Security > Accessibility** and enable the app/terminal running `desktop-control` (or the Node binary).
+   - Open **System Settings > Privacy & Security > Accessibility** and enable the app/terminal running `desktop-a11y` (or the Node binary).
 2. **Screen Recording** (required for `screenshot` vision fallback):
    - Open **System Settings > Privacy & Security > Screen & System Audio Recording** and enable the same app/terminal.
 3. Run the `status` tool to verify current permission status and see the exact settings path.
 
 ### Windows
 
-- Applications running with **Administrator (elevated) privileges** cannot be controlled by a standard-privilege `desktop-control` process due to Windows UIPI (User Interface Privilege Isolation). When this occurs, tools return `ELEVATED_TARGET` with an explanation.
+- Applications running with **Administrator (elevated) privileges** cannot be controlled by a standard-privilege `desktop-a11y` process due to Windows UIPI (User Interface Privilege Isolation). When this occurs, tools return `ELEVATED_TARGET` with an explanation.
 
 ## Tools
 
@@ -85,8 +85,8 @@ await engine.dispose();
 
 Every tool call is logged as JSONL under the per-user app data directory and automatically pruned after **7 days**:
 
-- Windows: `%LOCALAPPDATA%\desktop-control-mcp\logs`
-- macOS: `~/Library/Application Support/desktop-control-mcp/logs`
+- Windows: `%LOCALAPPDATA%\desktop-a11y-mcp\logs`
+- macOS: `~/Library/Application Support/desktop-a11y-mcp/logs`
 
 ## License
 

@@ -21,9 +21,9 @@ describe("resolveDefaultLogDir", () => {
         { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" },
         "C:\\Users\\u",
       ),
-    ).toContain("desktop-control-mcp");
+    ).toContain("desktop-a11y-mcp");
     expect(resolveDefaultLogDir("darwin", {}, "/Users/theo")).toBe(
-      path.join("/Users/theo", "Library", "Application Support", "desktop-control-mcp", "logs"),
+      path.join("/Users/theo", "Library", "Application Support", "desktop-a11y-mcp", "logs"),
     );
   });
 });

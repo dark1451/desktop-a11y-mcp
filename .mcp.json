@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "desktop-control": {
-      "command": "desktop-control",
+    "desktop-a11y": {
+      "command": "desktop-a11y",
       "args": []
     }
   }

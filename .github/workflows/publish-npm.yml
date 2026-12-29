@@ -86,13 +86,13 @@ jobs:
           SHA: ${{ steps.sha.outputs.sha }}
         run: |
           set +e
-          out=$(npm view "desktop-control-mcp@${VERSION}" version 2>&1)
+          out=$(npm view "desktop-a11y-mcp@${VERSION}" version 2>&1)
           code=$?
           set -e
           if [ "$code" -eq 0 ]; then
             echo "publish=false" >> "$GITHUB_OUTPUT"
             set +e
-            git_head=$(npm view "desktop-control-mcp@${VERSION}" gitHead 2>&1)
+            git_head=$(npm view "desktop-a11y-mcp@${VERSION}" gitHead 2>&1)
             head_code=$?
             set -e
             if [ "$head_code" -ne 0 ]; then

@@ -52,9 +52,9 @@ async function main(): Promise<void> {
   if (args.help) {
     process.stdout.write(
       [
-        `desktop-control ${pkgVersion} — Accessibility-first desktop control stdio MCP server`,
+        `desktop-a11y ${pkgVersion} — Accessibility-first desktop control stdio MCP server`,
         "",
-        "Usage: desktop-control [options]",
+        "Usage: desktop-a11y [options]",
         "",
         "Options:",
         "  --log-dir <dir>   Override action log directory (default: per-user app data dir)",
@@ -70,7 +70,7 @@ async function main(): Promise<void> {
     loggerOptions: args.logDir ? { logDir: args.logDir } : undefined,
   });
   const server = createDesktopMcpServer(engine, {
-    name: "desktop-control-mcp",
+    name: "desktop-a11y-mcp",
     version: pkgVersion,
   });
 
@@ -106,6 +106,6 @@ async function main(): Promise<void> {
 
 main().catch((err) => {
   const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
-  process.stderr.write(`[desktop-control] fatal startup error: ${message}\n`);
+  process.stderr.write(`[desktop-a11y] fatal startup error: ${message}\n`);
   process.exit(1);
 });

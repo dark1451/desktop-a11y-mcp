@@ -22,7 +22,7 @@ import type {
 
 function resolveWindowsSourcePath(): string {
   const dir = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(dir, "../../../native/windows/DesktopControlWin.cs");
+  return path.resolve(dir, "../../../native/windows/DesktopA11yWin.cs");
 }
 
 function resolveCscPath(): string {
@@ -42,7 +42,7 @@ export class WindowsBackend implements DesktopBackend {
 
   constructor(sourcePath: string = resolveWindowsSourcePath()) {
     this.helper = new NdjsonHelperClient({
-      cacheKeyPrefix: "desktop-control-win",
+      cacheKeyPrefix: "desktop-a11y-win",
       sourcePath,
       binaryExtension: ".exe",
       compile: async (src, out) => {

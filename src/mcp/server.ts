@@ -55,7 +55,7 @@ export function createDesktopMcpServer(
 ): McpServer {
   const server = new McpServer(
     {
-      name: options.name ?? "desktop-control-mcp",
+      name: options.name ?? "desktop-a11y-mcp",
       version: options.version ?? "0.1.0",
     },
     {
@@ -198,7 +198,7 @@ export function createDesktopMcpServer(
   server.registerTool(
     "status",
     {
-      title: "Desktop Control Status",
+      title: "Desktop A11y Status",
       description:
         "Check OS backend readiness, accessibility/screen-recording permission status with OS settings instructions, and action log directory.",
       inputSchema: statusInputSchema,
