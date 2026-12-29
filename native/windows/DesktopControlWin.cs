@@ -32,6 +32,18 @@ namespace DesktopControlWin {
     internal static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    internal static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
+    internal static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    internal static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
     internal static extern bool SetCursorPos(int X, int Y);
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -48,6 +60,7 @@ namespace DesktopControlWin {
 
     internal const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     internal const int SW_RESTORE = 9;
+    internal const uint GA_ROOT = 2;
     internal const uint INPUT_MOUSE = 0;
     internal const uint INPUT_KEYBOARD = 1;
     internal const uint KEYEVENTF_KEYUP = 0x0002;
@@ -226,9 +239,12 @@ namespace DesktopControlWin {
         case "act":
           return Act(p);
         case "type_text":
+          EnsureKeyboardTargetForeground(p);
           TypeUnicodeText(GetStr(p, "text", ""));
           return new Dictionary<string, object> { { "ok", true } };
         case "press_keys":
+          ValidatePressKeys(p);
+          EnsureKeyboardTargetForeground(p);
           PressKeys(p);
           return new Dictionary<string, object> { { "ok", true } };
         case "open":
@@ -705,7 +721,7 @@ namespace DesktopControlWin {
       throw new HelperException("INVALID_INPUT", "Unsupported key name: " + key);
     }
 
-    private static void PressKeys(Dictionary<string, object> p) {
+    private static List<ushort> ValidatePressKeys(Dictionary<string, object> p) {
       var rawKeys = p.ContainsKey("keys") ? p["keys"] as System.Collections.IEnumerable : null;
       if (rawKeys == null) throw new HelperException("INVALID_INPUT", "keys array is required.");
       var vks = new List<ushort>();
@@ -713,7 +729,11 @@ namespace DesktopControlWin {
         vks.Add(MapVirtualKey(Convert.ToString(item)));
       }
       if (vks.Count == 0) throw new HelperException("INVALID_INPUT", "keys array cannot be empty.");
+      return vks;
+    }
 
+    private static void PressKeys(Dictionary<string, object> p) {
+      var vks = ValidatePressKeys(p);
       var inputs = new List<NativeMethods.INPUT>(vks.Count * 2);
       for (int i = 0; i < vks.Count; i++) {
         inputs.Add(new NativeMethods.INPUT {
@@ -755,22 +775,120 @@ namespace DesktopControlWin {
       };
     }
 
+    private static IntPtr RootHandle(AutomationElement el) {
+      try {
+        var hwnd = new IntPtr(el.Current.NativeWindowHandle);
+        if (hwnd != IntPtr.Zero) {
+          var root = NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOT);
+          return root != IntPtr.Zero ? root : hwnd;
+        }
+      } catch { }
+      try {
+        var top = el;
+        var walker = TreeWalker.ControlViewWalker;
+        for (int i = 0; i < 64; i++) {
+          var parent = walker.GetParent(top);
+          if (parent == null || parent == AutomationElement.RootElement) break;
+          top = parent;
+        }
+        var hwnd = new IntPtr(top.Current.NativeWindowHandle);
+        if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+        var root = NativeMethods.GetAncestor(hwnd, NativeMethods.GA_ROOT);
+        return root != IntPtr.Zero ? root : hwnd;
+      } catch { }
+      return IntPtr.Zero;
+    }
+
+    private static bool IsForeground(IntPtr hwnd) {
+      if (hwnd == IntPtr.Zero) return false;
+      var fg = NativeMethods.GetForegroundWindow();
+      if (fg == IntPtr.Zero) return false;
+      if (fg == hwnd) return true;
+      return NativeMethods.GetAncestor(fg, NativeMethods.GA_ROOT) == hwnd;
+    }
+
+    private static bool WaitForeground(IntPtr hwnd, int timeoutMs) {
+      var deadline = Environment.TickCount + timeoutMs;
+      while (true) {
+        if (IsForeground(hwnd)) return true;
+        if (Environment.TickCount >= deadline) return false;
+        Thread.Sleep(40);
+      }
+    }
+
+    // Brings hwnd to the foreground and reports whether it actually got there.
+    // Windows blocks SetForegroundWindow for background processes, so fall back to
+    // attaching to the current foreground thread's input queue.
+    private static bool BringToForeground(IntPtr hwnd) {
+      if (hwnd == IntPtr.Zero) return false;
+      if (NativeMethods.IsIconic(hwnd)) {
+        NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+      }
+      if (IsForeground(hwnd)) return true;
+      NativeMethods.SetForegroundWindow(hwnd);
+      if (WaitForeground(hwnd, 300)) return true;
+
+      var fg = NativeMethods.GetForegroundWindow();
+      uint dummy;
+      uint fgThread = fg != IntPtr.Zero ? NativeMethods.GetWindowThreadProcessId(fg, out dummy) : 0;
+      uint thisThread = NativeMethods.GetCurrentThreadId();
+      bool attached = fgThread != 0 && fgThread != thisThread && NativeMethods.AttachThreadInput(thisThread, fgThread, true);
+      try {
+        NativeMethods.BringWindowToTop(hwnd);
+        NativeMethods.SetForegroundWindow(hwnd);
+      } finally {
+        if (attached) NativeMethods.AttachThreadInput(thisThread, fgThread, false);
+      }
+      return WaitForeground(hwnd, 500);
+    }
+
     private static Dictionary<string, object> FocusWindow(string windowId) {
       var win = ResolveWindow(windowId);
-      var hwnd = new IntPtr(win.Current.NativeWindowHandle);
+      var hwnd = RootHandle(win);
+      bool focused;
       if (hwnd != IntPtr.Zero) {
-        if (NativeMethods.IsIconic(hwnd)) {
-          NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
-        }
-        NativeMethods.SetForegroundWindow(hwnd);
+        focused = BringToForeground(hwnd);
       } else {
         win.SetFocus();
+        focused = false;
+        try { focused = win.Current.HasKeyboardFocus; } catch { }
       }
       return new Dictionary<string, object> {
         { "windowId", windowId },
-        { "focused", true },
+        { "focused", focused },
         { "title", win.Current.Name ?? "" }
       };
+    }
+
+    // Keyboard input goes to whatever window is in the foreground. When the caller
+    // named a target element, make sure its window is really in the foreground first,
+    // otherwise refuse instead of typing into an unrelated application.
+    private static void EnsureKeyboardTargetForeground(Dictionary<string, object> p) {
+      var elementId = GetStr(p, "elementId");
+      if (string.IsNullOrEmpty(elementId)) return;
+      if (!ElementCache.ContainsKey(elementId)) {
+        throw new HelperException("ELEMENT_STALE", "Element not found: " + elementId);
+      }
+      var el = ElementCache[elementId];
+      try {
+        var _ = el.Current.ProcessId;
+      } catch (ElementNotAvailableException) {
+        ElementCache.Remove(elementId);
+        throw new HelperException("ELEMENT_STALE", "Element is no longer available: " + elementId);
+      }
+      var hwnd = RootHandle(el);
+      if (hwnd == IntPtr.Zero) {
+        throw new HelperException(
+          "ACTION_FAILED",
+          "Could not determine the window of element " + elementId + ", so keyboard input was not sent.",
+          "Call read_tree or find_elements to get a fresh elementId.");
+      }
+      if (!BringToForeground(hwnd)) {
+        throw new HelperException(
+          "ACTION_FAILED",
+          "The target element's window could not be brought to the foreground, so keyboard input was not sent.",
+          "Windows blocks background processes from changing the foreground window. Use accessibility set_value when the element supports it, or ask the user to focus the window.");
+      }
     }
 
     private static Dictionary<string, object> CaptureScreenshot(Dictionary<string, object> p) {

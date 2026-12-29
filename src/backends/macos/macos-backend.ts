@@ -75,12 +75,12 @@ export class MacosBackend implements DesktopBackend {
     return this.helper.call<BackendActResponse>("act", { ...request });
   }
 
-  async typeText(text: string): Promise<void> {
-    await this.helper.call("type_text", { text });
+  async typeText(text: string, elementId?: string): Promise<void> {
+    await this.helper.call("type_text", { text, ...(elementId ? { elementId } : {}) });
   }
 
-  async pressKeys(keys: string[]): Promise<void> {
-    await this.helper.call("press_keys", { keys });
+  async pressKeys(keys: string[], elementId?: string): Promise<void> {
+    await this.helper.call("press_keys", { keys, ...(elementId ? { elementId } : {}) });
   }
 
   async open(target: string, args?: string[]): Promise<OpenResult> {

@@ -48,6 +48,7 @@ export const typeTextInputSchema = z.object({
 
 export const pressKeysInputSchema = z.object({
   keys: z.array(z.string().min(1)).min(1).max(6),
+  elementId: z.string().min(1).optional(),
 });
 
 export const openInputSchema = z.object({
