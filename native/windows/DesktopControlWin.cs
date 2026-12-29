@@ -243,6 +243,7 @@ namespace DesktopControlWin {
           TypeUnicodeText(GetStr(p, "text", ""));
           return new Dictionary<string, object> { { "ok", true } };
         case "press_keys":
+          ValidatePressKeys(p);
           EnsureKeyboardTargetForeground(p);
           PressKeys(p);
           return new Dictionary<string, object> { { "ok", true } };
@@ -720,7 +721,7 @@ namespace DesktopControlWin {
       throw new HelperException("INVALID_INPUT", "Unsupported key name: " + key);
     }
 
-    private static void PressKeys(Dictionary<string, object> p) {
+    private static List<ushort> ValidatePressKeys(Dictionary<string, object> p) {
       var rawKeys = p.ContainsKey("keys") ? p["keys"] as System.Collections.IEnumerable : null;
       if (rawKeys == null) throw new HelperException("INVALID_INPUT", "keys array is required.");
       var vks = new List<ushort>();
@@ -728,7 +729,11 @@ namespace DesktopControlWin {
         vks.Add(MapVirtualKey(Convert.ToString(item)));
       }
       if (vks.Count == 0) throw new HelperException("INVALID_INPUT", "keys array cannot be empty.");
+      return vks;
+    }
 
+    private static void PressKeys(Dictionary<string, object> p) {
+      var vks = ValidatePressKeys(p);
       var inputs = new List<NativeMethods.INPUT>(vks.Count * 2);
       for (int i = 0; i < vks.Count; i++) {
         inputs.Add(new NativeMethods.INPUT {
@@ -864,8 +869,20 @@ namespace DesktopControlWin {
       if (!ElementCache.ContainsKey(elementId)) {
         throw new HelperException("ELEMENT_STALE", "Element not found: " + elementId);
       }
-      var hwnd = RootHandle(ElementCache[elementId]);
-      if (hwnd == IntPtr.Zero) return;
+      var el = ElementCache[elementId];
+      try {
+        var _ = el.Current.ProcessId;
+      } catch (ElementNotAvailableException) {
+        ElementCache.Remove(elementId);
+        throw new HelperException("ELEMENT_STALE", "Element is no longer available: " + elementId);
+      }
+      var hwnd = RootHandle(el);
+      if (hwnd == IntPtr.Zero) {
+        throw new HelperException(
+          "ACTION_FAILED",
+          "Could not determine the window of element " + elementId + ", so keyboard input was not sent.",
+          "Call read_tree or find_elements to get a fresh elementId.");
+      }
       if (!BringToForeground(hwnd)) {
         throw new HelperException(
           "ACTION_FAILED",
