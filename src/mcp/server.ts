@@ -136,7 +136,7 @@ export function createDesktopMcpServer(
     {
       title: "Press Keys",
       description:
-        'Send a key combination or special key (e.g. ["Ctrl", "C"], ["Enter"], ["Tab"], ["Escape"], ["Alt", "F4"], ["Meta", "L"]).',
+        'Send a key combination or special key (e.g. ["Ctrl", "C"], ["Enter"], ["Tab"], ["Escape"], ["Alt", "F4"], ["Meta", "L"]). Pass elementId to target a specific element: on Windows its window is brought to the foreground first, and the keys are not sent (ACTION_FAILED) if that fails.',
       inputSchema: pressKeysInputSchema,
     },
     async (args) => formatJsonResult(await engine.pressKeys(args)),

@@ -81,8 +81,8 @@ export interface DesktopBackend {
   ): Promise<{ windowId: string; matches: ElementSummary[]; truncated: boolean }>;
   readElement(elementId: string): Promise<ElementSummary | null>;
   act(request: BackendActRequest): Promise<BackendActResponse>;
-  typeText(text: string): Promise<void>;
-  pressKeys(keys: string[]): Promise<void>;
+  typeText(text: string, elementId?: string): Promise<void>;
+  pressKeys(keys: string[], elementId?: string): Promise<void>;
   open(target: string, args?: string[]): Promise<OpenResult>;
   focusWindow(windowId: string): Promise<FocusWindowResult>;
   screenshot(request: BackendScreenshotRequest): Promise<ScreenshotResult>;

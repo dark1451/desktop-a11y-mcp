@@ -371,7 +371,7 @@ export class DesktopEngine {
               amount: 1,
             });
           }
-          await this.backend.typeText(input.text);
+          await this.backend.typeText(input.text, input.elementId);
           const after = await this.backend.readElement(input.elementId).catch(() => null);
           return ok({
             length: input.text.length,
@@ -397,7 +397,7 @@ export class DesktopEngine {
       rawInput,
       (i) => i.keys.join("+"),
       async (input) => {
-        await this.backend.pressKeys(input.keys);
+        await this.backend.pressKeys(input.keys, input.elementId);
         return ok({ keys: input.keys });
       },
     );
