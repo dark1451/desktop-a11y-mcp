@@ -9,6 +9,7 @@ using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using System.Windows.Forms;
 
 namespace DesktopA11yWin {
@@ -226,6 +227,127 @@ namespace DesktopA11yWin {
       return Convert.ToBoolean(p[key]);
     }
 
+    private static string NormalizeNewlines(string s) {
+      return s == null ? null : s.Replace("\r\n", "\n").Replace("\r", "\n");
+    }
+
+    private static int MapNormalizedIndex(string original, int normalizedIndex) {
+      var i = 0;
+      var n = 0;
+      while (i < original.Length && n < normalizedIndex) {
+        if (original[i] == '\r' && i + 1 < original.Length && original[i + 1] == '\n') i += 2;
+        else i += 1;
+        n += 1;
+      }
+      return i;
+    }
+
+    private static string ReadElementText(AutomationElement el, out ValuePattern writableValue) {
+      writableValue = null;
+      object patObj;
+      if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patObj)) {
+        var vp = (ValuePattern)patObj;
+        if (!vp.Current.IsReadOnly) writableValue = vp;
+        return vp.Current.Value ?? "";
+      }
+      if (el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) {
+        try {
+          return ((TextPattern)patObj).DocumentRange.GetText(-1) ?? "";
+        } catch { }
+      }
+      return null;
+    }
+
+    // Finds the selection offsets (in UTF-16 units of the normalized text) through TextPattern.
+    private static bool TryGetSelectionOffsets(AutomationElement el, string normalizedCurrent, out int start, out int end) {
+      start = normalizedCurrent.Length;
+      end = normalizedCurrent.Length;
+      object patObj;
+      if (!el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) return false;
+      try {
+        var tp = (TextPattern)patObj;
+        var sels = tp.GetSelection();
+        if (sels == null || sels.Length == 0) return false;
+        var sel = sels[0];
+        var doc = tp.DocumentRange;
+        var prefixRange = doc.Clone();
+        prefixRange.MoveEndpointByRange(TextPatternRangeEndpoint.End, sel, TextPatternRangeEndpoint.Start);
+        var prefix = NormalizeNewlines(prefixRange.GetText(-1) ?? "");
+        var selected = NormalizeNewlines(sel.GetText(-1) ?? "");
+        if (prefix.Length > normalizedCurrent.Length) return false;
+        if (string.CompareOrdinal(normalizedCurrent, 0, prefix, 0, prefix.Length) != 0) return false;
+        start = prefix.Length;
+        end = Math.Min(normalizedCurrent.Length, start + selected.Length);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    // Inserts text at the caret/selection through accessibility (ValuePattern), preserving surrounding text.
+    // Returns inserted=false when the element cannot be written through accessibility, so the caller can fall back to the keyboard.
+    private static Dictionary<string, object> InsertText(Dictionary<string, object> p) {
+      var elementId = GetStr(p, "elementId");
+      var text = GetStr(p, "text", "");
+      if (string.IsNullOrEmpty(elementId) || !ElementCache.ContainsKey(elementId)) {
+        throw new HelperException("ELEMENT_STALE", "Element not found: " + elementId);
+      }
+      var el = ElementCache[elementId];
+      try {
+        var _ = el.Current.ProcessId;
+      } catch (ElementNotAvailableException) {
+        ElementCache.Remove(elementId);
+        throw new HelperException("ELEMENT_STALE", "Element is no longer available: " + elementId);
+      }
+
+      try {
+        if (el.Current.IsPassword) {
+          return new Dictionary<string, object> { { "inserted", false }, { "reason", "Password fields are not rewritten through accessibility" } };
+        }
+      } catch { }
+
+      ValuePattern vp;
+      var current = ReadElementText(el, out vp);
+      if (vp == null) {
+        return new Dictionary<string, object> { { "inserted", false }, { "reason", "Element has no writable ValuePattern" } };
+      }
+      if (current == null) current = "";
+      var normalized = NormalizeNewlines(current);
+
+      int start;
+      int end;
+      string position;
+      string reason = null;
+      if (TryGetSelectionOffsets(el, normalized, out start, out end)) {
+        position = end > start ? "selection" : "caret";
+      } else {
+        start = normalized.Length;
+        end = normalized.Length;
+        position = "end";
+        reason = "Selection range was not available; text was appended at the end.";
+      }
+
+      // Map normalized offsets back to the original string so existing line endings are preserved.
+      var rawStart = MapNormalizedIndex(current, start);
+      var rawEnd = MapNormalizedIndex(current, end);
+      var lineBreak = current.Contains("\r\n") ? "\r\n" : (current.Contains("\r") && !current.Contains("\n") ? "\r" : "\n");
+      var insert = NormalizeNewlines(text).Replace("\n", lineBreak);
+      var expected = current.Substring(0, rawStart) + insert + current.Substring(rawEnd);
+      try {
+        vp.SetValue(expected);
+      } catch (Exception ex) {
+        return new Dictionary<string, object> { { "inserted", false }, { "reason", "ValuePattern.SetValue failed: " + ex.Message } };
+      }
+      var result = new Dictionary<string, object> {
+        { "inserted", true },
+        { "method", "accessibility" },
+        { "position", position },
+        { "expectedValue", expected }
+      };
+      if (reason != null) result["reason"] = reason;
+      return result;
+    }
+
     private static object Dispatch(string method, Dictionary<string, object> p) {
       switch (method) {
         case "list_windows":
@@ -238,6 +360,8 @@ namespace DesktopA11yWin {
           return ReadElement(GetStr(p, "elementId"));
         case "act":
           return Act(p);
+        case "insert_text":
+          return InsertText(p);
         case "type_text":
           EnsureKeyboardTargetForeground(p);
           TypeUnicodeText(GetStr(p, "text", ""));
@@ -413,6 +537,7 @@ namespace DesktopA11yWin {
       states.Add(el.Current.IsEnabled ? "enabled" : "disabled");
       if (el.Current.HasKeyboardFocus) states.Add("focused");
       if (el.Current.IsOffscreen) states.Add("offscreen");
+      try { if (el.Current.IsPassword) states.Add("password"); } catch { }
 
       var actions = new List<string>();
       string value = null;
@@ -432,7 +557,7 @@ namespace DesktopA11yWin {
       } else if (el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) {
         try {
           var tp = (TextPattern)patObj;
-          var txt = tp.DocumentRange.GetText(512);
+          var txt = tp.DocumentRange.GetText(-1);
           if (txt != null) value = txt;
         } catch { }
       }

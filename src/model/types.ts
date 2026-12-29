@@ -38,6 +38,7 @@ export const ELEMENT_STATES = [
   "collapsed",
   "offscreen",
   "readonly",
+  "password",
 ] as const;
 
 export type ElementState = (typeof ELEMENT_STATES)[number];
@@ -142,11 +143,27 @@ export interface ActResult {
   verificationError?: string;
 }
 
+export type TypeTextMethod = "set_value" | "selected_text" | "accessibility" | "keyboard";
+
+export interface TextVerification {
+  /** Whether the element's value could be read back and checked. */
+  verified: boolean;
+  matched?: boolean;
+  expectedLength?: number;
+  actualLength?: number;
+}
+
 export interface TypeTextResult {
   length: number;
-  method: "set_value" | "keyboard";
+  method: TypeTextMethod;
+  /** True when the preferred accessibility path was unavailable and another method was used. */
+  fallback?: boolean;
+  /** Where inserted text landed (insert mode through accessibility). */
+  insertedAt?: "caret" | "selection" | "end";
   targetElementId?: string;
   diff?: ElementDiff;
+  verification?: TextVerification;
+  note?: string;
 }
 
 export interface PressKeysResult {
@@ -236,7 +253,8 @@ export type ErrorCode =
   | "COORDINATE_OUT_OF_RANGE"
   | "UNSUPPORTED_PLATFORM"
   | "BACKEND_UNAVAILABLE"
-  | "ACTION_FAILED";
+  | "ACTION_FAILED"
+  | "VERIFY_FAILED";
 
 export interface ToolFailure {
   code: ErrorCode;

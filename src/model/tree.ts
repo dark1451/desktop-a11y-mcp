@@ -1,4 +1,4 @@
-import type { ElementDiff, ElementNode, ElementSummary, Role } from "./types.js";
+import type { ElementDiff, ElementNode, ElementSummary, Rect, Role } from "./types.js";
 
 export interface TreeFilterOptions {
   maxDepth: number;
@@ -144,6 +144,32 @@ export function isSparseAccessibilityTree(elements: ElementNode[]): {
   return { sparse: false };
 }
 
+function boundsEqual(a: Rect | undefined, b: Rect | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+/**
+ * Structural equality that ignores object key order, so values that describe the
+ * same thing but were serialized with different key orders compare as equal.
+ */
+export function deepEqualUnordered(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => deepEqualUnordered(item, b[i]));
+  }
+  const aKeys = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
+  const bKeys = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every(
+    (k) =>
+      Object.hasOwn(b, k) &&
+      deepEqualUnordered((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
+  );
+}
+
 export function diffElement(
   before: ElementSummary | null,
   after: ElementSummary | null,
@@ -172,9 +198,7 @@ export function diffElement(
     if (beforeStates !== afterStates) {
       changes.push({ field: "states", before: before.states, after: after.states });
     }
-    const beforeBounds = JSON.stringify(before.bounds ?? null);
-    const afterBounds = JSON.stringify(after.bounds ?? null);
-    if (beforeBounds !== afterBounds) {
+    if (!boundsEqual(before.bounds, after.bounds)) {
       changes.push({ field: "bounds", before: before.bounds, after: after.bounds });
     }
   }

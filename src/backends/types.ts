@@ -45,6 +45,15 @@ export interface BackendActResponse {
   usedCursor: boolean;
 }
 
+export interface BackendInsertResult {
+  inserted: boolean;
+  method?: "selected_text" | "accessibility";
+  position?: "caret" | "selection" | "end";
+  /** Exact value expected after the insertion, when the backend could compute it. */
+  expectedValue?: string;
+  reason?: string;
+}
+
 export interface BackendPointerRequest {
   action: PointerAction;
   screenX: number;
@@ -82,6 +91,12 @@ export interface DesktopBackend {
   readElement(elementId: string): Promise<ElementSummary | null>;
   act(request: BackendActRequest): Promise<BackendActResponse>;
   typeText(text: string, elementId?: string): Promise<void>;
+  /**
+   * Insert text at the element's caret/selection through accessibility, without keyboard events.
+   * Returns `{ inserted: false }` when the element does not support accessibility insertion,
+   * in which case the caller may fall back to keyboard input. Optional for backends.
+   */
+  insertText?(text: string, elementId: string): Promise<BackendInsertResult>;
   pressKeys(keys: string[], elementId?: string): Promise<void>;
   open(target: string, args?: string[]): Promise<OpenResult>;
   focusWindow(windowId: string): Promise<FocusWindowResult>;

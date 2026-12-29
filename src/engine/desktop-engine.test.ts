@@ -125,8 +125,12 @@ function createMockBackend() {
       }
       return { usedCursor: false };
     },
-    async typeText(text: string) {
+    async typeText(text: string, elementId?: string) {
       typedTexts.push(text);
+      const el = elements.get(elementId ?? "txt-note");
+      if (el && typeof el.value === "string") {
+        elements.set(el.elementId, { ...el, value: el.value + text });
+      }
     },
     async pressKeys(keys: string[]) {
       pressedKeys.push(keys);
@@ -403,5 +407,114 @@ describe("DesktopEngine", () => {
     if (!refused.ok) {
       expect(refused.error.code).toBe("ACTION_NOT_SUPPORTED");
     }
+  });
+
+  it("inserts into a non-empty field through accessibility insertion when the backend supports it", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, elements, typedTexts } = createMockBackend();
+    elements.set("txt-note", {
+      elementId: "txt-note",
+      name: "Editor",
+      role: "text_input",
+      value: "기존 내용",
+      states: ["enabled"],
+      supportedActions: ["set_value", "focus"],
+    });
+    backend.insertText = async (text: string, elementId: string) => {
+      const el = elements.get(elementId);
+      const expected = (el?.value ?? "") + text;
+      if (el) elements.set(elementId, { ...el, value: expected });
+      return {
+        inserted: true,
+        method: "selected_text" as const,
+        position: "caret" as const,
+        expectedValue: expected,
+      };
+    };
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.typeText({ elementId: "txt-note", text: " 삽입 테스트 한글" });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.method).toBe("selected_text");
+      expect(res.data.insertedAt).toBe("caret");
+      expect(res.data.verification?.matched).toBe(true);
+    }
+    expect(typedTexts).toEqual([]);
+    expect(elements.get("txt-note")?.value).toBe("기존 내용 삽입 테스트 한글");
+  });
+
+  it("falls back to the keyboard when accessibility insertion is unavailable", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, elements, typedTexts } = createMockBackend();
+    elements.set("txt-note", {
+      elementId: "txt-note",
+      name: "Editor",
+      role: "text_input",
+      value: "existing ",
+      states: ["enabled"],
+      supportedActions: ["set_value", "focus"],
+    });
+    backend.insertText = async () => ({ inserted: false, reason: "not settable" });
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.typeText({ elementId: "txt-note", text: "more" });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.method).toBe("keyboard");
+      expect(res.data.fallback).toBe(true);
+    }
+    expect(typedTexts).toEqual(["more"]);
+  });
+
+  it("returns VERIFY_FAILED when type_text reports success but the value did not change", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, elements } = createMockBackend();
+    elements.set("txt-note", {
+      elementId: "txt-note",
+      name: "Editor",
+      role: "text_input",
+      value: "hello ",
+      states: ["enabled"],
+      supportedActions: ["set_value", "focus"],
+    });
+    // Simulate the silent macOS keyboard drop: the call succeeds but nothing is typed.
+    backend.typeText = async () => {};
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.typeText({ elementId: "txt-note", text: "삽입 테스트 한글" });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe("VERIFY_FAILED");
+      expect(res.error.hint).toBeTruthy();
+    }
+  });
+
+  it("returns VERIFY_FAILED when accessibility insertion lands a different value", async () => {
+    const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
+    tempDirs.push(logDir);
+    const { backend, elements } = createMockBackend();
+    elements.set("txt-note", {
+      elementId: "txt-note",
+      name: "Editor",
+      role: "text_input",
+      value: "abc",
+      states: ["enabled"],
+      supportedActions: ["set_value", "focus"],
+    });
+    backend.insertText = async () => ({
+      inserted: true,
+      method: "accessibility" as const,
+      position: "end" as const,
+      expectedValue: "abcXYZ",
+    });
+    const engine = createDesktopEngine({ backend, loggerOptions: { logDir } });
+
+    const res = await engine.typeText({ elementId: "txt-note", text: "XYZ" });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error.code).toBe("VERIFY_FAILED");
   });
 });
