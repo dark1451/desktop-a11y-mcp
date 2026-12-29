@@ -342,3 +342,71 @@ describe("Windows launch target resolution", () => {
     expect(names).toEqual([]);
   });
 });
+
+describe("related launch activity", () => {
+  it("ignores unrelated processes when the requested app is already running", async () => {
+    const existing = win("w", "TextEdit", "Document");
+    const { backend } = launchBackend(() => [existing]);
+    backend.listWindows = async () => [existing];
+    let calls = 0;
+    const engine = createDesktopEngine({
+      backend,
+      loggerOptions: { logDir: await tempLogDir() },
+      processSnapshot: async () =>
+        ++calls === 1
+          ? [{ pid: 1, name: "TextEdit" }]
+          : [
+              { pid: 1, name: "TextEdit" },
+              { pid: 2, name: "background-helper" },
+            ],
+      resolveLaunchNames: async () => ["TextEdit"],
+      openPollIntervalMs: 5,
+    });
+    const res = await engine.open({
+      target: "/System/Applications/TextEdit.app",
+      verifyTimeoutMs: 20,
+    });
+    await engine.dispose();
+    expect(res.ok && res.data.status).toBe("already_running");
+    expect(res.ok && res.data.verified).toBe(false);
+  });
+
+  it("does not verify a launch from an unrelated new window or process", async () => {
+    const { backend } = launchBackend((w) => [...w, { ...win("new", "Other", "Other"), pid: 3 }]);
+    let calls = 0;
+    const engine = createDesktopEngine({
+      backend,
+      loggerOptions: { logDir: await tempLogDir() },
+      processSnapshot: async () => (++calls === 1 ? [] : [{ pid: 2, name: "background-helper" }]),
+      resolveLaunchNames: async () => ["Editor"],
+      openPollIntervalMs: 5,
+    });
+    const res = await engine.open({ target: "C:\\Start\\편집기.lnk", verifyTimeoutMs: 20 });
+    await engine.dispose();
+    expect(res.ok && res.data.status).toBe("unverified");
+    expect(res.ok && res.data.verified).toBe(false);
+  });
+
+  it("verifies a new process resolved from a localized shortcut", async () => {
+    const { backend } = launchBackend((w) => w);
+    let calls = 0;
+    const engine = createDesktopEngine({
+      backend,
+      loggerOptions: { logDir: await tempLogDir() },
+      processSnapshot: async () =>
+        ++calls === 1
+          ? []
+          : [
+              { pid: 2, name: "background-helper" },
+              { pid: 3, name: "Editor.exe" },
+            ],
+      resolveLaunchNames: async () => ["Editor"],
+      openPollIntervalMs: 5,
+    });
+    const res = await engine.open({ target: "C:\\Start\\편집기.lnk", verifyTimeoutMs: 100 });
+    await engine.dispose();
+    expect(res.ok && res.data.status).toBe("appeared");
+    expect(res.ok && res.data.verified).toBe(true);
+    expect(res.ok && res.data.newProcesses).toEqual([{ pid: 3, name: "Editor.exe" }]);
+  });
+});

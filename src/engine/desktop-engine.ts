@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { z } from "zod";
@@ -210,6 +211,45 @@ function findExistingWindow(windows: WindowInfo[], target: string): WindowInfo |
       app === stem || title === stem || title.endsWith(`-${stem}`) || title.endsWith(`—${stem}`)
     );
   });
+}
+
+function launchName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\.exe$/i, "")
+    .replace(/\s+/g, "");
+}
+
+/** Identify targets that name an application, as opposed to a document, folder, or URL. */
+async function isApplicationTarget(target: string): Promise<boolean> {
+  const t = target.replace(/\/+$/, "");
+  if (/^shell:AppsFolder[\\/]/i.test(t) || /\.(exe|app|lnk)$/i.test(t)) return true;
+  if (isHandlerUrl(t)) return false;
+  const base = t.split(/[\\/]/).pop() ?? t;
+  if (!base || base.includes(".")) return false;
+  try {
+    if ((await stat(t)).isDirectory()) return false;
+  } catch {
+    // A bare application name need not exist as a local path.
+  }
+  return !/[\\/]/.test(t);
+}
+
+function relatedLaunchActivity(
+  windows: WindowInfo[],
+  processes: ProcessSnapshotEntry[],
+  names: string[],
+): { windows: WindowInfo[]; processes: ProcessSnapshotEntry[] } {
+  const expected = new Set(names.map(launchName).filter(Boolean));
+  const matchedProcesses = processes.filter((p) => expected.has(launchName(p.name)));
+  const pids = new Set(matchedProcesses.map((p) => p.pid));
+  const matchedWindows = windows.filter(
+    (w) =>
+      (w.pid !== undefined && pids.has(w.pid)) ||
+      expected.has(launchName(w.appName ?? "")) ||
+      names.some((name) => findExistingWindow([w], name) !== undefined),
+  );
+  return { windows: matchedWindows, processes: matchedProcesses };
 }
 
 export class DesktopEngine {
@@ -803,6 +843,21 @@ export class DesktopEngine {
         let newWindows: WindowInfo[] = [];
         let newProcesses: ProcessSnapshotEntry[] = [];
         let latestWindows: WindowInfo[] = beforeWindows;
+        const correlated = !handedOff && (await isApplicationTarget(input.target));
+        let resolvedPromise: Promise<string[]> | undefined;
+        const resolvedNames = (): Promise<string[]> => {
+          resolvedPromise ??= this.resolveLaunchNames(input.target).catch(() => [] as string[]);
+          return resolvedPromise;
+        };
+        // Resolve Windows shortcuts and packaged apps while the application is starting.
+        if (
+          correlated &&
+          this.backend.platform === "win32" &&
+          /(?:\.lnk$|^shell:AppsFolder[\\/])/i.test(input.target)
+        ) {
+          void resolvedNames();
+        }
+        let observedUnrelated = false;
         for (;;) {
           await sleep(this.openPollIntervalMs);
           latestWindows = await this.backend.listWindows(true).catch(() => latestWindows);
@@ -811,6 +866,21 @@ export class DesktopEngine {
           newProcesses = procs.filter(
             (p) => !beforePids.has(p.pid) && !SNAPSHOT_PROCESS_NAMES.has(p.name.toLowerCase()),
           );
+          if (correlated && (newWindows.length > 0 || newProcesses.length > 0)) {
+            const names = [targetStem(input.target.replace(/\/+$/, ""))];
+            let related = relatedLaunchActivity(newWindows, newProcesses, names);
+            if (related.windows.length === 0 && related.processes.length === 0) {
+              related = relatedLaunchActivity(newWindows, newProcesses, [
+                ...names,
+                ...(await resolvedNames()),
+              ]);
+            }
+            if (related.windows.length === 0 && related.processes.length === 0) {
+              observedUnrelated = true;
+            }
+            newWindows = related.windows;
+            newProcesses = related.processes;
+          }
           if (newWindows.length > 0 || newProcesses.length > 0) break;
           if (performance.now() - started >= timeoutMs) break;
         }
@@ -838,7 +908,7 @@ export class DesktopEngine {
         }
         let existing = findExistingWindow(latestWindows, input.target);
         if (!existing && latestWindows.length > 0) {
-          const names = await this.resolveLaunchNames(input.target).catch(() => [] as string[]);
+          const names = await resolvedNames();
           existing = findResolvedWindow(latestWindows, beforePids, names);
         }
         if (existing) {
@@ -848,6 +918,15 @@ export class DesktopEngine {
             status: "already_running",
             verified: false,
             hint: "No new window or process appeared, but a window that matches the target was already open. It may have been activated or reused.",
+          });
+        }
+        if (observedUnrelated) {
+          if (trace) trace.method = "unverified";
+          return ok({
+            ...base,
+            status: "unverified",
+            verified: false,
+            hint: "Other windows or processes appeared, but none could be associated with the requested application. Use list_windows to check whether the application opened.",
           });
         }
         if (trace) trace.method = "not_observed";
