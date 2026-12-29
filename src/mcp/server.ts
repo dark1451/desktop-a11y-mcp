@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { DesktopEngine } from "../engine/desktop-engine.js";
 import {
   actInputSchema,
+  findAppInputSchema,
   findElementsInputSchema,
   focusWindowInputSchema,
   listWindowsInputSchema,
@@ -146,10 +147,22 @@ export function createDesktopMcpServer(
     "open",
     {
       title: "Open App, URL, or File",
-      description: "Launch an application or open a URL or file path using the OS default handler.",
+      description:
+        "Launch an application or open a URL, shortcut, or file path using the OS default handler. When the user names an app instead of giving a path, call find_app first and pass a returned launchTarget (prefer shortcut, packaged app, or protocol entries over raw executables). After launching, waits up to verifyTimeoutMs (default 5000, 0 disables) and returns status: appeared (a new window or process was observed), already_running (a matching window was already open), handed_off (URL or protocol given to a handler, not verified), or not_observed (nothing new appeared; do not treat this as a successful launch).",
       inputSchema: openInputSchema,
     },
     async (args) => formatJsonResult(await engine.open(args)),
+  );
+
+  server.registerTool(
+    "find_app",
+    {
+      title: "Find Installed App",
+      description:
+        "Find installed applications by display name (any language, case- and space-insensitive) and return launch targets for open. Searches Start Menu and desktop shortcuts, the Apps folder (including packaged apps), installed programs, and registered URL protocols on Windows; application bundles in the Applications folders and Spotlight on macOS. Each result has kind (shortcut, url_shortcut, packaged_app, application, protocol, installed_program), launchTarget, and when available the shortcut target and arguments. Prefer entries with preferred=true (shortcuts, packaged apps, protocols) over installed_program entries, which are raw executables; an installed_program with hasShortcut=false has no shortcut. A url_shortcut opens a URL through its handler, which may be a browser rather than the app. Use this before open whenever the user refers to an app by name.",
+      inputSchema: findAppInputSchema,
+    },
+    async (args) => formatJsonResult(await engine.findApp(args)),
   );
 
   server.registerTool(

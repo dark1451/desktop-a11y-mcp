@@ -1,15 +1,28 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { z } from "zod";
 import { setHelperEventListener } from "../backends/helper-process.js";
 import { selectBackend } from "../backends/select.js";
 import type { BackendInsertResult, DesktopBackend } from "../backends/types.js";
+import {
+  type AppCatalogEntry,
+  collectMacCatalog,
+  collectWindowsCatalog,
+  isHandlerUrl,
+  type ProcessSnapshotEntry,
+  rankApps,
+  readInternetShortcutUrl,
+  snapshotProcesses,
+} from "../discovery/app-discovery.js";
+import { resolveLaunchNames } from "../discovery/launch-target.js";
 import { ActionLogger, type ActionLoggerOptions, maskText } from "../logging/action-logger.js";
 import { DesktopToolError, fail, ok } from "../model/errors.js";
 import {
   actInputSchema,
+  findAppInputSchema,
   findElementsInputSchema,
   focusWindowInputSchema,
   listWindowsInputSchema,
@@ -27,6 +40,7 @@ import { diffElement, isSparseAccessibilityTree, pruneTree } from "../model/tree
 import type {
   ActResult,
   ElementSummary,
+  FindAppResult,
   FindElementsResult,
   FocusWindowResult,
   OpenResult,
@@ -48,6 +62,14 @@ export interface DesktopEngineOptions {
   backend?: DesktopBackend;
   logger?: ActionLogger;
   loggerOptions?: ActionLoggerOptions;
+  /** Override installed-app discovery (tests). */
+  appCatalog?: () => Promise<AppCatalogEntry[]>;
+  /** Override process listing used by open verification (tests). */
+  processSnapshot?: () => Promise<ProcessSnapshotEntry[]>;
+  /** Resolve names behind shortcuts and packaged apps (tests). */
+  resolveLaunchNames?: (target: string) => Promise<string[]>;
+  /** Poll interval for open verification. */
+  openPollIntervalMs?: number;
 }
 
 interface CallTrace {
@@ -98,10 +120,146 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Processes spawned by the process snapshot itself (Windows tasklist and its console host, macOS ps). */
+const SNAPSHOT_PROCESS_NAMES = new Set(["tasklist.exe", "conhost.exe", "ps"]);
+
+function pidKey(w: WindowInfo): string {
+  return w.pid !== undefined ? "pid:" + String(w.pid) : "id:" + w.windowId;
+}
+
+function countByPid(windows: WindowInfo[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const w of windows) {
+    const k = pidKey(w);
+    counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Windows are new when their process had no window before, or when that process now has more
+ * windows than before. Title changes and window-id renumbering do not count as new windows.
+ */
+function findNewWindows(
+  windows: WindowInfo[],
+  before: Map<string, number>,
+  beforeIds: Set<string>,
+): WindowInfo[] {
+  const after = countByPid(windows);
+  const budget = new Map<string, number>();
+  for (const [k, n] of after) {
+    const extra = n - (before.get(k) ?? 0);
+    if (extra > 0) budget.set(k, extra);
+  }
+  const out: WindowInfo[] = [];
+  // Prefer windows whose id was not seen before, then fill remaining slots from the end.
+  for (const preferUnseenId of [true, false]) {
+    for (let i = windows.length - 1; i >= 0; i -= 1) {
+      const w = windows[i];
+      if (!w || out.includes(w)) continue;
+      if (preferUnseenId && beforeIds.has(w.windowId)) continue;
+      const k = pidKey(w);
+      const n = budget.get(k) ?? 0;
+      if (n > 0) {
+        out.push(w);
+        budget.set(k, n - 1);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Fallback for targets whose name differs from the window (shortcuts, bundles, packaged app ids):
+ * a window counts as already running when its process was running before the launch and the
+ * exact name of the resolved application matches that window.
+ */
+function findResolvedWindow(
+  windows: WindowInfo[],
+  beforePids: Set<number>,
+  names: string[],
+): WindowInfo | undefined {
+  const previous = windows.filter((w) => w.pid !== undefined && beforePids.has(w.pid));
+  return previous.find((w) => {
+    const app = (w.appName ?? "")
+      .toLowerCase()
+      .replace(/\.exe$/, "")
+      .replace(/\s+/g, "");
+    return names.some((name) => {
+      const n = name.toLowerCase().replace(/\s+/g, "");
+      return n.length > 0 && (app === n || findExistingWindow([w], name) !== undefined);
+    });
+  });
+}
+
+function targetStem(target: string): string {
+  const base = target.split(/[\\/]/).pop() ?? target;
+  return base
+    .replace(/\.(exe|app|lnk|url)$/i, "")
+    .toLowerCase()
+    .replace(/\s+/g, "");
+}
+
+function findExistingWindow(windows: WindowInfo[], target: string): WindowInfo | undefined {
+  const stem = targetStem(target);
+  if (!stem) return undefined;
+  return windows.find((w) => {
+    const app = (w.appName ?? "").toLowerCase().replace(/\s+/g, "");
+    const title = (w.title ?? "").toLowerCase().replace(/\s+/g, "");
+    // Exact app-name match, or a title that is the app name or ends with it ("Doc - App").
+    return (
+      app === stem || title === stem || title.endsWith(`-${stem}`) || title.endsWith(`—${stem}`)
+    );
+  });
+}
+
+function launchName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\.exe$/i, "")
+    .replace(/\s+/g, "");
+}
+
+/** Identify targets that name an application, as opposed to a document, folder, or URL. */
+async function isApplicationTarget(target: string): Promise<boolean> {
+  const t = target.replace(/\/+$/, "");
+  if (/^shell:AppsFolder[\\/]/i.test(t) || /\.(exe|app|lnk)$/i.test(t)) return true;
+  if (isHandlerUrl(t)) return false;
+  const base = t.split(/[\\/]/).pop() ?? t;
+  if (!base || base.includes(".")) return false;
+  try {
+    if ((await stat(t)).isDirectory()) return false;
+  } catch {
+    // A bare application name need not exist as a local path.
+  }
+  return !/[\\/]/.test(t);
+}
+
+function relatedLaunchActivity(
+  windows: WindowInfo[],
+  processes: ProcessSnapshotEntry[],
+  names: string[],
+): { windows: WindowInfo[]; processes: ProcessSnapshotEntry[] } {
+  const expected = new Set(names.map(launchName).filter(Boolean));
+  const matchedProcesses = processes.filter((p) => expected.has(launchName(p.name)));
+  const pids = new Set(matchedProcesses.map((p) => p.pid));
+  const matchedWindows = windows.filter(
+    (w) =>
+      (w.pid !== undefined && pids.has(w.pid)) ||
+      expected.has(launchName(w.appName ?? "")) ||
+      names.some((name) => findExistingWindow([w], name) !== undefined),
+  );
+  return { windows: matchedWindows, processes: matchedProcesses };
+}
+
 export class DesktopEngine {
   private readonly backend: DesktopBackend;
   private readonly logger: ActionLogger;
   private readonly vision: VisionCoordinateStore;
+  private readonly appCatalog: (() => Promise<AppCatalogEntry[]>) | undefined;
+  private readonly processSnapshot: () => Promise<ProcessSnapshotEntry[]>;
+  private readonly openPollIntervalMs: number;
+  private readonly resolveLaunchNames: (target: string) => Promise<string[]>;
 
   constructor(options: DesktopEngineOptions = {}) {
     this.backend = options.backend ?? selectBackend();
@@ -109,6 +267,16 @@ export class DesktopEngine {
       options.logger ??
       new ActionLogger({ version: readPackageVersion(), ...(options.loggerOptions ?? {}) });
     this.vision = new VisionCoordinateStore();
+    this.appCatalog = options.appCatalog;
+    this.processSnapshot =
+      options.processSnapshot ?? (() => snapshotProcesses(this.backend.platform));
+    this.openPollIntervalMs = options.openPollIntervalMs ?? 250;
+    this.resolveLaunchNames =
+      options.resolveLaunchNames ??
+      (async (target: string) =>
+        this.backend.platform === process.platform
+          ? resolveLaunchNames(target, this.backend.platform)
+          : []);
     setHelperEventListener((event) => {
       void this.logger.logHelper(event);
     });
@@ -596,15 +764,188 @@ export class DesktopEngine {
     );
   }
 
+  private async loadCatalog(): Promise<AppCatalogEntry[]> {
+    if (this.appCatalog) return this.appCatalog();
+    if (this.backend.platform === "win32") return collectWindowsCatalog();
+    if (this.backend.platform === "darwin") return collectMacCatalog();
+    throw new DesktopToolError({
+      code: "UNSUPPORTED_PLATFORM",
+      message: "App discovery is supported on Windows and macOS only.",
+    });
+  }
+
+  async findApp(rawInput?: unknown): Promise<ToolResponse<FindAppResult>> {
+    return this.runTool(
+      "find_app",
+      findAppInputSchema,
+      rawInput,
+      (i) => i.query,
+      async (input) => {
+        const catalog = await this.loadCatalog();
+        const ranked = rankApps(catalog, input.query, input.maxResults);
+        const trace = currentTrace();
+        if (trace) trace.method = `catalog:${String(catalog.length)}`;
+        return ok({ query: input.query, apps: ranked.apps, truncated: ranked.truncated });
+      },
+    );
+  }
+
   async open(rawInput?: unknown): Promise<ToolResponse<OpenResult>> {
     return this.runTool(
       "open",
       openInputSchema,
       rawInput,
       (i) => i.target,
-      async (input) => {
+      async (input): Promise<ToolResponse<OpenResult>> => {
+        const timeoutMs = input.verifyTimeoutMs;
+        const shortcutUrl = await readInternetShortcutUrl(input.target);
+        const handedOff =
+          isHandlerUrl(input.target) || (shortcutUrl !== undefined && isHandlerUrl(shortcutUrl));
+
+        let beforeWindows: WindowInfo[] | undefined = [];
+        let beforeProcs: ProcessSnapshotEntry[] | undefined = [];
+        if (timeoutMs > 0) {
+          beforeWindows = await this.backend.listWindows(true).catch(() => undefined);
+          beforeProcs = await this.processSnapshot().catch(() => undefined);
+        }
+
         const res = await this.backend.open(input.target, input.args);
-        return ok(res);
+        const trace = currentTrace();
+
+        if (timeoutMs === 0) {
+          if (trace) trace.method = "unverified";
+          return ok({
+            target: res.target,
+            launched: res.launched,
+            status: "unverified",
+            verified: false,
+            waitedMs: 0,
+          });
+        }
+
+        if (beforeWindows === undefined || beforeProcs === undefined) {
+          if (trace) trace.method = "unverified";
+          return ok({
+            target: res.target,
+            launched: res.launched,
+            status: "unverified",
+            verified: false,
+            hint: "The window or process list could not be read before launching, so the launch could not be verified.",
+          });
+        }
+
+        // Window ids can change between polls on some platforms, so windows are matched by
+        // process, app name, and title, counting duplicates.
+        const beforeWindowKeys = countByPid(beforeWindows);
+        const beforeWindowIds = new Set(beforeWindows.map((w) => w.windowId));
+        const beforePids = new Set(beforeProcs.map((p) => p.pid));
+        const started = performance.now();
+        let newWindows: WindowInfo[] = [];
+        let newProcesses: ProcessSnapshotEntry[] = [];
+        let latestWindows: WindowInfo[] = beforeWindows;
+        const correlated = !handedOff && (await isApplicationTarget(input.target));
+        let resolvedPromise: Promise<string[]> | undefined;
+        const resolvedNames = (): Promise<string[]> => {
+          resolvedPromise ??= this.resolveLaunchNames(input.target).catch(() => [] as string[]);
+          return resolvedPromise;
+        };
+        // Resolve Windows shortcuts and packaged apps while the application is starting.
+        if (
+          correlated &&
+          this.backend.platform === "win32" &&
+          /(?:\.lnk$|^shell:AppsFolder[\\/])/i.test(input.target)
+        ) {
+          void resolvedNames();
+        }
+        let observedUnrelated = false;
+        for (;;) {
+          await sleep(this.openPollIntervalMs);
+          latestWindows = await this.backend.listWindows(true).catch(() => latestWindows);
+          newWindows = findNewWindows(latestWindows, beforeWindowKeys, beforeWindowIds);
+          const procs = await this.processSnapshot().catch(() => []);
+          newProcesses = procs.filter(
+            (p) => !beforePids.has(p.pid) && !SNAPSHOT_PROCESS_NAMES.has(p.name.toLowerCase()),
+          );
+          if (correlated && (newWindows.length > 0 || newProcesses.length > 0)) {
+            const names = [targetStem(input.target.replace(/\/+$/, ""))];
+            let related = relatedLaunchActivity(newWindows, newProcesses, names);
+            const launchedPid = res.launchedPid;
+            if (launchedPid !== undefined && !beforePids.has(launchedPid)) {
+              for (const p of newProcesses) {
+                if (p.pid === launchedPid && !related.processes.includes(p))
+                  related.processes.push(p);
+              }
+              for (const w of newWindows) {
+                if (w.pid === launchedPid && !related.windows.includes(w)) related.windows.push(w);
+              }
+            }
+            if (related.windows.length === 0 && related.processes.length === 0) {
+              related = relatedLaunchActivity(newWindows, newProcesses, [
+                ...names,
+                ...(await resolvedNames()),
+              ]);
+            }
+            if (related.windows.length === 0 && related.processes.length === 0) {
+              observedUnrelated = true;
+            }
+            newWindows = related.windows;
+            newProcesses = related.processes;
+          }
+          if (newWindows.length > 0 || newProcesses.length > 0) break;
+          if (performance.now() - started >= timeoutMs) break;
+        }
+        const waitedMs = Math.round(performance.now() - started);
+
+        const base = { target: res.target, launched: res.launched, waitedMs };
+        if (newWindows.length > 0 || newProcesses.length > 0) {
+          if (trace) trace.method = "appeared";
+          return ok({
+            ...base,
+            status: "appeared",
+            verified: true,
+            ...(newWindows.length > 0 ? { newWindows } : {}),
+            ...(newProcesses.length > 0 ? { newProcesses } : {}),
+          });
+        }
+        if (handedOff) {
+          if (trace) trace.method = "handed_off";
+          return ok({
+            ...base,
+            status: "handed_off",
+            verified: false,
+            hint: "The target was handed to a registered URL or protocol handler. No new window or process was observed; check with list_windows whether the handler or the intended app appeared.",
+          });
+        }
+        let existing = findExistingWindow(latestWindows, input.target);
+        if (!existing && latestWindows.length > 0) {
+          const names = await resolvedNames();
+          existing = findResolvedWindow(latestWindows, beforePids, names);
+        }
+        if (existing) {
+          if (trace) trace.method = "already_running";
+          return ok({
+            ...base,
+            status: "already_running",
+            verified: false,
+            hint: "No new window or process appeared, but a window that matches the target was already open. It may have been activated or reused.",
+          });
+        }
+        if (observedUnrelated) {
+          if (trace) trace.method = "unverified";
+          return ok({
+            ...base,
+            status: "unverified",
+            verified: false,
+            hint: "Other windows or processes appeared, but none could be associated with the requested application. Use list_windows to check whether the application opened.",
+          });
+        }
+        if (trace) trace.method = "not_observed";
+        return ok({
+          ...base,
+          status: "not_observed",
+          verified: false,
+          hint: "The OS accepted the launch request, but no new window or process appeared within verifyTimeoutMs. The target may not start when opened directly (for example an app that must be started by its launcher), may start slowly, or the name may be wrong. Use find_app to get the shortcut or launcher entry for the app, then open that launchTarget.",
+        });
       },
     );
   }

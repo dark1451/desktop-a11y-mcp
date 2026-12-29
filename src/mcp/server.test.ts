@@ -146,7 +146,7 @@ describe("createDesktopMcpServer over stdio", () => {
 
     const list = await harness.request("tools/list");
     const tools = ((list.result as { tools: { name: string }[] }).tools ?? []).map((t) => t.name);
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(14);
     expect(tools).toContain("list_windows");
     expect(tools).toContain("read_tree");
     expect(tools).toContain("act");
