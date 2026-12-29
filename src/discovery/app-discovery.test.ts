@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import {
   type ProcessSnapshotEntry,
   rankApps,
 } from "../discovery/app-discovery.js";
+import { resolveLaunchNames } from "../discovery/launch-target.js";
 import { createDesktopEngine } from "../engine/desktop-engine.js";
 import type { WindowInfo } from "../model/types.js";
 
@@ -316,5 +317,28 @@ describe("resolved existing applications", () => {
         "BrowserTools",
       ]),
     ).toBe("not_observed");
+  });
+});
+
+describe("Windows launch target resolution", () => {
+  it("resolves a Windows shortcut through the supplied runner", async () => {
+    const dir = await tempLogDir();
+    const link = path.join(dir, "Editor.lnk");
+    await writeFile(link, "");
+    let script = "";
+    const names = await resolveLaunchNames(link, "win32", async (_command, args) => {
+      script = Buffer.from(args[args.length - 1] ?? "", "base64").toString("utf16le");
+      return { stdout: '["C:\\\\Apps\\\\Editor.exe"]', stderr: "" };
+    });
+    expect(names).toEqual(["Editor"]);
+    expect(script).toContain("$l.Arguments");
+    expect(script).toContain("explorer.exe");
+  });
+
+  it("returns no names when resolving an AppsFolder entry fails", async () => {
+    const names = await resolveLaunchNames("shell:AppsFolder\\Unknown", "win32", async () => {
+      throw new Error("unavailable");
+    });
+    expect(names).toEqual([]);
   });
 });
