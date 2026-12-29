@@ -119,29 +119,71 @@ function sleep(ms: number): Promise<void> {
 /** Processes spawned by the process snapshot itself (Windows tasklist and its console host, macOS ps). */
 const SNAPSHOT_PROCESS_NAMES = new Set(["tasklist.exe", "conhost.exe", "ps"]);
 
-function windowKey(w: WindowInfo): string {
-  return [w.pid ?? "", w.appName ?? "", w.title ?? ""].join("|");
+function pidKey(w: WindowInfo): string {
+  return w.pid !== undefined ? "pid:" + String(w.pid) : "id:" + w.windowId;
 }
 
-function countWindowKeys(windows: WindowInfo[]): Map<string, number> {
+function countByPid(windows: WindowInfo[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const w of windows) {
-    const k = windowKey(w);
+    const k = pidKey(w);
     counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   return counts;
 }
 
-function findNewWindows(windows: WindowInfo[], before: Map<string, number>): WindowInfo[] {
-  const remaining = new Map(before);
+/**
+ * Windows are new when their process had no window before, or when that process now has more
+ * windows than before. Title changes and window-id renumbering do not count as new windows.
+ */
+function findNewWindows(
+  windows: WindowInfo[],
+  before: Map<string, number>,
+  beforeIds: Set<string>,
+): WindowInfo[] {
+  const after = countByPid(windows);
+  const budget = new Map<string, number>();
+  for (const [k, n] of after) {
+    const extra = n - (before.get(k) ?? 0);
+    if (extra > 0) budget.set(k, extra);
+  }
   const out: WindowInfo[] = [];
-  for (const w of windows) {
-    const k = windowKey(w);
-    const n = remaining.get(k) ?? 0;
-    if (n > 0) remaining.set(k, n - 1);
-    else out.push(w);
+  // Prefer windows whose id was not seen before, then fill remaining slots from the end.
+  for (const preferUnseenId of [true, false]) {
+    for (let i = windows.length - 1; i >= 0; i -= 1) {
+      const w = windows[i];
+      if (!w || out.includes(w)) continue;
+      if (preferUnseenId && beforeIds.has(w.windowId)) continue;
+      const k = pidKey(w);
+      const n = budget.get(k) ?? 0;
+      if (n > 0) {
+        out.push(w);
+        budget.set(k, n - 1);
+      }
+    }
   }
   return out;
+}
+
+/**
+ * Fallback for targets whose name differs from the window (shortcuts, bundles, packaged app ids):
+ * a window counts as already running when its process was running before the launch and the
+ * process name (without extension) appears in the target.
+ */
+function findExistingProcessWindow(
+  windows: WindowInfo[],
+  beforePids: Set<number>,
+  target: string,
+): WindowInfo | undefined {
+  const t = target.toLowerCase().replace(/\s+/g, "");
+  return windows.find((w) => {
+    if (w.pid === undefined || !beforePids.has(w.pid)) return false;
+    const app = (w.appName ?? "")
+      .toLowerCase()
+      .replace(/\.exe$/, "")
+      .replace(/\s+/g, "");
+    return app.length >= 3 && t.includes(app);
+  });
 }
 
 function targetStem(target: string): string {
@@ -742,7 +784,8 @@ export class DesktopEngine {
 
         // Window ids can change between polls on some platforms, so windows are matched by
         // process, app name, and title, counting duplicates.
-        const beforeWindowKeys = countWindowKeys(beforeWindows);
+        const beforeWindowKeys = countByPid(beforeWindows);
+        const beforeWindowIds = new Set(beforeWindows.map((w) => w.windowId));
         const beforePids = new Set(beforeProcs.map((p) => p.pid));
         const started = performance.now();
         let newWindows: WindowInfo[] = [];
@@ -751,7 +794,7 @@ export class DesktopEngine {
         for (;;) {
           await sleep(this.openPollIntervalMs);
           latestWindows = await this.backend.listWindows(true).catch(() => latestWindows);
-          newWindows = findNewWindows(latestWindows, beforeWindowKeys);
+          newWindows = findNewWindows(latestWindows, beforeWindowKeys, beforeWindowIds);
           const procs = await this.processSnapshot().catch(() => []);
           newProcesses = procs.filter(
             (p) => !beforePids.has(p.pid) && !SNAPSHOT_PROCESS_NAMES.has(p.name.toLowerCase()),
@@ -781,7 +824,9 @@ export class DesktopEngine {
             hint: "The target was handed to a registered URL or protocol handler. No new window or process was observed; check with list_windows whether the handler or the intended app appeared.",
           });
         }
-        const existing = findExistingWindow(latestWindows, input.target);
+        const existing =
+          findExistingWindow(latestWindows, input.target) ??
+          findExistingProcessWindow(latestWindows, beforePids, input.target);
         if (existing) {
           if (trace) trace.method = "already_running";
           return ok({
