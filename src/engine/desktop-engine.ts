@@ -430,7 +430,15 @@ export class DesktopEngine {
                 }
               : { verified: false };
             if (trace) trace.verification = verification;
-            if (check.readable && !check.matched) {
+            // Password/secure fields expose an empty or masked value, so the read-back cannot
+            // confirm or refute the write. Report it as unverified instead of failing.
+            const unreadableByDesign = before.states.includes("password");
+            if (unreadableByDesign) {
+              verification.verified = false;
+              delete verification.matched;
+            }
+            if (trace) trace.verification = verification;
+            if (check.readable && !check.matched && !unreadableByDesign) {
               return fail(
                 "VERIFY_FAILED",
                 `type_text (${method}) on "${elementId}" did not produce the expected value.`,
@@ -496,8 +504,20 @@ export class DesktopEngine {
             } catch (err) {
               if (err instanceof DesktopToolError && err.failure.code === "ELEMENT_STALE")
                 throw err;
+              // The helper may have written the text before failing (timeout, crash, transport
+              // error). Only fall back to the keyboard if the value is unchanged.
+              const message = err instanceof Error ? err.message : String(err);
+              const reread = await this.backend.readElement(elementId).catch(() => null);
+              const unchanged =
+                reread !== null &&
+                typeof beforeValue === "string" &&
+                typeof reread.value === "string" &&
+                sameText(reread.value, beforeValue);
+              if (!unchanged) {
+                throw err;
+              }
               ins = undefined;
-              fallbackReason = err instanceof Error ? err.message : String(err);
+              fallbackReason = message;
             }
             if (ins?.inserted) {
               const method: TypeTextMethod = ins.method ?? "accessibility";

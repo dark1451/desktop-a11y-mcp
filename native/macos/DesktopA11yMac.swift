@@ -158,6 +158,9 @@ func serializeElement(_ el: AXUIElement, registerId: Bool, existingId: String? =
   let enabled = (axCopyAttr(el, kAXEnabledAttribute) as? Bool) ?? true
   states.append(enabled ? "enabled" : "disabled")
   if (axCopyAttr(el, kAXFocusedAttribute) as? Bool) == true { states.append("focused") }
+  if axRole == "AXSecureTextField" || ((axCopyAttr(el, kAXSubroleAttribute) as? String) ?? "") == "AXSecureTextField" {
+    states.append("password")
+  }
   if (axCopyAttr(el, kAXSelectedAttribute) as? Bool) == true { states.append("selected") }
   if let expanded = axCopyAttr(el, kAXExpandedAttribute) as? Bool {
     states.append(expanded ? "expanded" : "collapsed")
@@ -511,6 +514,11 @@ func insertTextAtSelection(_ p: [String: Any]) throws -> [String: Any] {
     throw HelperError("ELEMENT_STALE", "Element is no longer available.")
   }
   let text = (p["text"] as? String) ?? ""
+  let roleNow = (axCopyAttr(el, kAXRoleAttribute) as? String) ?? ""
+  let subroleNow = (axCopyAttr(el, kAXSubroleAttribute) as? String) ?? ""
+  if roleNow == "AXSecureTextField" || subroleNow == "AXSecureTextField" {
+    return ["inserted": false, "reason": "Secure text fields are not written through AXSelectedText"]
+  }
   let selectedTextAttr = kAXSelectedTextAttribute as String
   guard axIsSettable(el, selectedTextAttr) else {
     return ["inserted": false, "reason": "AXSelectedText is not settable on this element"]

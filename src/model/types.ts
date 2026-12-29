@@ -38,6 +38,7 @@ export const ELEMENT_STATES = [
   "collapsed",
   "offscreen",
   "readonly",
+  "password",
 ] as const;
 
 export type ElementState = (typeof ELEMENT_STATES)[number];

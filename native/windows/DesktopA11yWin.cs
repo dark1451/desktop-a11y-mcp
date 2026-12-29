@@ -231,6 +231,17 @@ namespace DesktopA11yWin {
       return s == null ? null : s.Replace("\r\n", "\n").Replace("\r", "\n");
     }
 
+    private static int MapNormalizedIndex(string original, int normalizedIndex) {
+      var i = 0;
+      var n = 0;
+      while (i < original.Length && n < normalizedIndex) {
+        if (original[i] == '\r' && i + 1 < original.Length && original[i + 1] == '\n') i += 2;
+        else i += 1;
+        n += 1;
+      }
+      return i;
+    }
+
     private static string ReadElementText(AutomationElement el, out ValuePattern writableValue) {
       writableValue = null;
       object patObj;
@@ -289,6 +300,12 @@ namespace DesktopA11yWin {
         throw new HelperException("ELEMENT_STALE", "Element is no longer available: " + elementId);
       }
 
+      try {
+        if (el.Current.IsPassword) {
+          return new Dictionary<string, object> { { "inserted", false }, { "reason", "Password fields are not rewritten through accessibility" } };
+        }
+      } catch { }
+
       ValuePattern vp;
       var current = ReadElementText(el, out vp);
       if (vp == null) {
@@ -310,8 +327,12 @@ namespace DesktopA11yWin {
         reason = "Selection range was not available; text was appended at the end.";
       }
 
-      var insert = NormalizeNewlines(text);
-      var expected = normalized.Substring(0, start) + insert + normalized.Substring(end);
+      // Map normalized offsets back to the original string so existing line endings are preserved.
+      var rawStart = MapNormalizedIndex(current, start);
+      var rawEnd = MapNormalizedIndex(current, end);
+      var lineBreak = current.Contains("\r\n") ? "\r\n" : (current.Contains("\r") && !current.Contains("\n") ? "\r" : "\n");
+      var insert = NormalizeNewlines(text).Replace("\n", lineBreak);
+      var expected = current.Substring(0, rawStart) + insert + current.Substring(rawEnd);
       try {
         vp.SetValue(expected);
       } catch (Exception ex) {
@@ -516,6 +537,7 @@ namespace DesktopA11yWin {
       states.Add(el.Current.IsEnabled ? "enabled" : "disabled");
       if (el.Current.HasKeyboardFocus) states.Add("focused");
       if (el.Current.IsOffscreen) states.Add("offscreen");
+      try { if (el.Current.IsPassword) states.Add("password"); } catch { }
 
       var actions = new List<string>();
       string value = null;
@@ -535,7 +557,7 @@ namespace DesktopA11yWin {
       } else if (el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) {
         try {
           var tp = (TextPattern)patObj;
-          var txt = tp.DocumentRange.GetText(512);
+          var txt = tp.DocumentRange.GetText(-1);
           if (txt != null) value = txt;
         } catch { }
       }
