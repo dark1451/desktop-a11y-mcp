@@ -410,3 +410,34 @@ describe("related launch activity", () => {
     expect(res.ok && res.data.newProcesses).toEqual([{ pid: 3, name: "Editor.exe" }]);
   });
 });
+
+describe("launched process identity", () => {
+  it("verifies a newly launched process by the identifier returned by the OS", async () => {
+    const { backend } = launchBackend((w) => w);
+    backend.open = async (target: string) => ({
+      target,
+      launched: true,
+      status: "unverified",
+      verified: false,
+      launchedPid: 7,
+    });
+    let calls = 0;
+    const engine = createDesktopEngine({
+      backend,
+      loggerOptions: { logDir: await tempLogDir() },
+      processSnapshot: async () =>
+        ++calls === 1
+          ? []
+          : [
+              { pid: 6, name: "unrelated.exe" },
+              { pid: 7, name: "DifferentName.exe" },
+            ],
+      openPollIntervalMs: 5,
+    });
+    const res = await engine.open({ target: "C:\\Tools\\starter.exe", verifyTimeoutMs: 100 });
+    await engine.dispose();
+    expect(res.ok && res.data.status).toBe("appeared");
+    expect(res.ok && res.data.newProcesses).toEqual([{ pid: 7, name: "DifferentName.exe" }]);
+    expect(res.ok && "launchedPid" in res.data).toBe(false);
+  });
+});

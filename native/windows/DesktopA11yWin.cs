@@ -928,11 +928,16 @@ namespace DesktopA11yWin {
         }
         if (parts.Count > 0) psi.Arguments = string.Join(" ", parts);
       }
-      Process.Start(psi);
-      return new Dictionary<string, object> {
+      var result = new Dictionary<string, object> {
         { "target", target },
         { "launched", true }
       };
+      Process started = Process.Start(psi);
+      if (started != null) {
+        try { result["launchedPid"] = started.Id; }
+        catch (InvalidOperationException) { }
+      }
+      return result;
     }
 
     private static IntPtr RootHandle(AutomationElement el) {

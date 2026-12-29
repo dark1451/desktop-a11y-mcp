@@ -187,6 +187,8 @@ export interface OpenResult {
   /** True when the OS accepted the launch request. */
   launched: boolean;
   status: OpenStatus;
+  /** Process identifier returned by the OS launcher, used internally for verification. */
+  launchedPid?: number;
   /** True only when a new window or process was observed. */
   verified: boolean;
   newWindows?: WindowInfo[];

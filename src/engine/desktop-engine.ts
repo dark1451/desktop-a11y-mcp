@@ -869,6 +869,16 @@ export class DesktopEngine {
           if (correlated && (newWindows.length > 0 || newProcesses.length > 0)) {
             const names = [targetStem(input.target.replace(/\/+$/, ""))];
             let related = relatedLaunchActivity(newWindows, newProcesses, names);
+            const launchedPid = res.launchedPid;
+            if (launchedPid !== undefined && !beforePids.has(launchedPid)) {
+              for (const p of newProcesses) {
+                if (p.pid === launchedPid && !related.processes.includes(p))
+                  related.processes.push(p);
+              }
+              for (const w of newWindows) {
+                if (w.pid === launchedPid && !related.windows.includes(w)) related.windows.push(w);
+              }
+            }
             if (related.windows.length === 0 && related.processes.length === 0) {
               related = relatedLaunchActivity(newWindows, newProcesses, [
                 ...names,
