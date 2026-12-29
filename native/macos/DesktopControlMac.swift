@@ -105,9 +105,14 @@ func allScreenCgRects() -> [CGRect] {
   }
 }
 
-func isRectOffscreen(_ b: [String: Int]) -> Bool {
-  let rect = CGRect(x: b["x"] ?? 0, y: b["y"] ?? 0, width: b["width"] ?? 0, height: b["height"] ?? 0)
+func dictToCgRect(_ b: [String: Int]) -> CGRect {
+  return CGRect(x: b["x"] ?? 0, y: b["y"] ?? 0, width: b["width"] ?? 0, height: b["height"] ?? 0)
+}
+
+func isRectOffscreen(_ b: [String: Int], clipRect: CGRect? = nil) -> Bool {
+  let rect = dictToCgRect(b)
   if rect.width <= 0 || rect.height <= 0 { return true }
+  if let clip = clipRect, !clip.intersects(rect) { return true }
   let screens = allScreenCgRects()
   if screens.isEmpty { return false }
   return !screens.contains { $0.intersects(rect) }
@@ -141,7 +146,7 @@ func mapRole(_ axRole: String) -> String {
   }
 }
 
-func serializeElement(_ el: AXUIElement, registerId: Bool, existingId: String? = nil) -> [String: Any] {
+func serializeElement(_ el: AXUIElement, registerId: Bool, existingId: String? = nil, clipRect: CGRect? = nil) -> [String: Any] {
   let id = existingId ?? (registerId ? cacheElement(el) : "mac-tmp")
   let axRole = (axCopyAttr(el, kAXRoleAttribute) as? String) ?? "AXUnknown"
   let title = (axCopyAttr(el, kAXTitleAttribute) as? String)
@@ -208,12 +213,16 @@ func serializeElement(_ el: AXUIElement, registerId: Bool, existingId: String? =
     "supportedActions": actions,
   ]
   if let v = valueStr { dict["value"] = v }
+  let isHidden = (axCopyAttr(el, kAXHiddenAttribute) as? Bool) == true
   if let b = axBounds(el) {
     dict["bounds"] = b
-    if isRectOffscreen(b) {
+    if isHidden || isRectOffscreen(b, clipRect: clipRect) {
       states.append("offscreen")
       dict["states"] = states
     }
+  } else if isHidden {
+    states.append("offscreen")
+    dict["states"] = states
   }
   return dict
 }
@@ -294,16 +303,22 @@ func resolveWindow(_ windowId: String?) throws -> (pid: pid_t, appName: String, 
   throw HelperError("WINDOW_NOT_FOUND", "Frontmost application has no accessible windows.")
 }
 
-func walkTree(_ el: AXUIElement, depth: Int, maxDepth: Int, budget: inout Int) -> [String: Any]? {
+func walkTree(_ el: AXUIElement, depth: Int, maxDepth: Int, budget: inout Int, clipRect: CGRect? = nil) -> [String: Any]? {
   if budget <= 0 { return nil }
   budget -= 1
-  var dict = serializeElement(el, registerId: true)
+  var dict = serializeElement(el, registerId: true, clipRect: clipRect)
+  var nextClip = clipRect
+  let axRole = (axCopyAttr(el, kAXRoleAttribute) as? String) ?? ""
+  if axRole == "AXWindow" || axRole == "AXScrollArea", let b = axBounds(el) {
+    let r = dictToCgRect(b)
+    nextClip = (clipRect != nil) ? clipRect!.intersection(r) : r
+  }
   if depth < maxDepth && budget > 0 {
     if let children = axCopyAttr(el, kAXChildrenAttribute) as? [AXUIElement], !children.isEmpty {
       var childDicts: [[String: Any]] = []
       for child in children {
         if budget <= 0 { break }
-        if let cd = walkTree(child, depth: depth + 1, maxDepth: maxDepth, budget: &budget) {
+        if let cd = walkTree(child, depth: depth + 1, maxDepth: maxDepth, budget: &budget, clipRect: nextClip) {
           childDicts.append(cd)
         }
       }
@@ -466,15 +481,15 @@ func performAct(_ p: [String: Any]) throws -> [String: Any] {
         return ["usedCursor": false]
       }
     }
-    if axActionNames(el).contains("AXScrollToVisible"),
-       AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success {
-      return ["usedCursor": false]
-    }
     if let b = axBounds(el) {
       let cx = Double(b["x"]! + b["width"]! / 2)
       let cy = Double(b["y"]! + b["height"]! / 2)
       postScroll(x: cx, y: cy, direction: dir, amount: amount)
       return ["usedCursor": true]
+    }
+    if axActionNames(el).contains("AXScrollToVisible"),
+       AXUIElementPerformAction(el, "AXScrollToVisible" as CFString) == .success {
+      return ["usedCursor": false]
     }
     throw HelperError("ACTION_FAILED", "Scroll failed: no accessibility scroll action or visible bounds.")
   default:

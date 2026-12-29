@@ -251,7 +251,7 @@ namespace DesktopControlWin {
       var id = "win-el-" + (_nextElementSeq++);
       ElementCache[id] = el;
       ElementCacheOrder.Enqueue(id);
-      while (ElementCache.Count > 5000 && ElementCacheOrder.Count > 0) {
+      while ((ElementCache.Count > 5000 || ElementCacheOrder.Count > 5000) && ElementCacheOrder.Count > 0) {
         var oldest = ElementCacheOrder.Dequeue();
         ElementCache.Remove(oldest);
       }

@@ -120,7 +120,7 @@ function createMockBackend() {
       }
       if (req.action === "set_value") {
         elements.set(req.elementId, { ...el, value: req.value ?? "" });
-      } else if (req.action === "press") {
+      } else if (req.action === "press" || req.action === "focus") {
         elements.set(req.elementId, { ...el, states: ["enabled", "focused"] });
       }
       return { usedCursor: false };
@@ -401,5 +401,23 @@ describe("DesktopEngine", () => {
     expect(replaceRes.ok).toBe(true);
     expect(pressedKeys).toEqual([["Ctrl", "A"], ["Backspace"]]);
     expect(typedTexts).toEqual(["abc", "xyz"]);
+
+    elements.set("txt-unfocusable", {
+      elementId: "txt-unfocusable",
+      name: "Unfocusable",
+      role: "text_input",
+      states: ["enabled"],
+      supportedActions: [],
+    });
+    const refused = await engine.typeText({
+      elementId: "txt-unfocusable",
+      text: "nope",
+      preferSetValue: false,
+      mode: "replace",
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.error.code).toBe("ACTION_FAILED");
+    }
   });
 });

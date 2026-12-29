@@ -347,6 +347,18 @@ export class DesktopEngine {
             });
           }
           if (input.mode === "replace") {
+            const focusedCheck = await this.backend.readElement(input.elementId).catch(() => null);
+            if (!focusedCheck || !focusedCheck.states.includes("focused")) {
+              return fail(
+                "ACTION_FAILED",
+                `Refusing keyboard replace on "${input.elementId}" because keyboard focus could not be confirmed.`,
+                {
+                  hint: "Focus the target window/element first, or use act(set_value) when supported.",
+                  supportedActions: before.supportedActions,
+                  visionFallbackAvailable: true,
+                },
+              );
+            }
             const selectAllMod = this.backend.platform === "darwin" ? "Meta" : "Ctrl";
             await this.backend.pressKeys([selectAllMod, "A"]);
             await this.backend.pressKeys(["Backspace"]);
