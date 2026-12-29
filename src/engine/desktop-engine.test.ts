@@ -373,10 +373,10 @@ describe("DesktopEngine", () => {
     }
   });
 
-  it("does not treat undefined element value as empty in insert mode and clears on keyboard replace", async () => {
+  it("does not treat undefined element value as empty in insert mode and requires set_value for replace mode", async () => {
     const logDir = await mkdtemp(path.join(os.tmpdir(), "dcm-eng-"));
     tempDirs.push(logDir);
-    const { backend, elements, typedTexts, pressedKeys } = createMockBackend();
+    const { backend, elements, typedTexts } = createMockBackend();
     elements.set("txt-unknown", {
       elementId: "txt-unknown",
       name: "Unknown Value Box",
@@ -391,33 +391,17 @@ describe("DesktopEngine", () => {
     if (insertRes.ok) {
       expect(insertRes.data.method).toBe("keyboard");
     }
+    expect(typedTexts).toEqual(["abc"]);
 
-    const replaceRes = await engine.typeText({
+    const refused = await engine.typeText({
       elementId: "txt-unknown",
       text: "xyz",
       preferSetValue: false,
       mode: "replace",
     });
-    expect(replaceRes.ok).toBe(true);
-    expect(pressedKeys).toEqual([["Ctrl", "A"], ["Backspace"]]);
-    expect(typedTexts).toEqual(["abc", "xyz"]);
-
-    elements.set("txt-unfocusable", {
-      elementId: "txt-unfocusable",
-      name: "Unfocusable",
-      role: "text_input",
-      states: ["enabled"],
-      supportedActions: [],
-    });
-    const refused = await engine.typeText({
-      elementId: "txt-unfocusable",
-      text: "nope",
-      preferSetValue: false,
-      mode: "replace",
-    });
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
-      expect(refused.error.code).toBe("ACTION_FAILED");
+      expect(refused.error.code).toBe("ACTION_NOT_SUPPORTED");
     }
   });
 });

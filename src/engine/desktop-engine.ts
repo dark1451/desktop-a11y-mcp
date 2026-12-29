@@ -319,12 +319,37 @@ export class DesktopEngine {
               `Element "${input.elementId}" is disabled and cannot receive text.`,
             );
           }
+          const supportsSetValue = before.supportedActions.includes("set_value");
           const isKnownEmpty = before.value === "";
-          if (
-            input.preferSetValue &&
-            before.supportedActions.includes("set_value") &&
-            (input.mode === "replace" || isKnownEmpty)
-          ) {
+          if (input.mode === "replace") {
+            if (!supportsSetValue || !input.preferSetValue) {
+              return fail(
+                "ACTION_NOT_SUPPORTED",
+                `Element "${input.elementId}" cannot be atomically replaced without set_value.`,
+                {
+                  hint: supportsSetValue
+                    ? "Set preferSetValue=true to replace via accessibility set_value, or clear the field explicitly with press_keys before calling type_text in insert mode."
+                    : "Element does not support accessibility set_value. Focus it and clear with press_keys before calling type_text in insert mode.",
+                  supportedActions: before.supportedActions,
+                  visionFallbackAvailable: true,
+                },
+              );
+            }
+            await this.backend.act({
+              elementId: input.elementId,
+              action: "set_value",
+              value: input.text,
+              amount: 1,
+            });
+            const after = await this.backend.readElement(input.elementId).catch(() => null);
+            return ok({
+              length: input.text.length,
+              method: "set_value",
+              targetElementId: input.elementId,
+              diff: diffElement(before, after),
+            });
+          }
+          if (input.preferSetValue && supportsSetValue && isKnownEmpty) {
             await this.backend.act({
               elementId: input.elementId,
               action: "set_value",
@@ -345,23 +370,6 @@ export class DesktopEngine {
               action: "focus",
               amount: 1,
             });
-          }
-          if (input.mode === "replace") {
-            const focusedCheck = await this.backend.readElement(input.elementId).catch(() => null);
-            if (!focusedCheck || !focusedCheck.states.includes("focused")) {
-              return fail(
-                "ACTION_FAILED",
-                `Refusing keyboard replace on "${input.elementId}" because keyboard focus could not be confirmed.`,
-                {
-                  hint: "Focus the target window/element first, or use act(set_value) when supported.",
-                  supportedActions: before.supportedActions,
-                  visionFallbackAvailable: true,
-                },
-              );
-            }
-            const selectAllMod = this.backend.platform === "darwin" ? "Meta" : "Ctrl";
-            await this.backend.pressKeys([selectAllMod, "A"]);
-            await this.backend.pressKeys(["Backspace"]);
           }
           await this.backend.typeText(input.text);
           const after = await this.backend.readElement(input.elementId).catch(() => null);
