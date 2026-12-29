@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Automation;
 using System.Windows.Forms;
 
-namespace DesktopControlWin {
+namespace DesktopA11yWin {
   internal static class NativeMethods {
     [DllImport("user32.dll")]
     internal static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);

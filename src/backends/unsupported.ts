@@ -31,7 +31,7 @@ export class UnsupportedBackend implements DesktopBackend {
         "UNSUPPORTED_PLATFORM",
         `Desktop control backend is not available on platform "${this.platform}". Supported platforms are Windows (win32) and macOS (darwin).`,
         {
-          hint: "Run desktop-control on Windows 10/11 or macOS.",
+          hint: "Run desktop-a11y on Windows 10/11 or macOS.",
         },
       ),
     );

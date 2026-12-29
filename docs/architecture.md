@@ -2,7 +2,7 @@
 
 ## Module Boundaries
 
-`desktop-control-mcp` enforces strict separation of concerns:
+`desktop-a11y-mcp` enforces strict separation of concerns:
 
 - `src/model/`: OS-neutral tool model (roles, states, actions, schemas, tree pruning, element diffing, structured errors). Zero OS or MCP dependencies.
 - `src/backends/`: Pure `DesktopBackend` interface plus isolated OS backends (`windows/`, `macos/`) and a reusable NDJSON helper client (`helper-process.ts`).
@@ -10,7 +10,7 @@
 - `src/logging/`: Daily JSONL action logger under per-user app data directory with automatic 7-day retention pruning.
 - `src/engine/`: Core `DesktopEngine` orchestration (validation, accessibility-first execution, before/after diffing, non-fatal `wait_for`, vision fallback hints, logging). Exported as a standalone library.
 - `src/mcp/`: Thin MCP SDK v2 (`@modelcontextprotocol/server`) stdio adapter.
-- `src/cli/`: `desktop-control` CLI entrypoint.
+- `src/cli/`: `desktop-a11y` CLI entrypoint.
 
 Client UX concerns (chat UI, stop hotkeys, user-activity monitoring/back-off, confirmation prompts) are intentionally excluded and belong to the MCP client.
 
@@ -18,7 +18,7 @@ Client UX concerns (chat UI, stop hotkeys, user-activity monitoring/back-off, co
 
 Both OS backends run a **persistent native helper process** communicating over NDJSON stdio, compiled once and cached by SHA-256 hash of the source file under the per-user cache directory.
 
-### Windows: Built-in .NET Framework C# Helper (`native/windows/DesktopControlWin.cs`)
+### Windows: Built-in .NET Framework C# Helper (`native/windows/DesktopA11yWin.cs`)
 
 - **Compiler**: Built-in `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` with built-in WPF UI Automation assemblies (`UIAutomationClient.dll`, `UIAutomationTypes.dll`, `WindowsBase.dll`).
 - **Why**:
@@ -26,7 +26,7 @@ Both OS backends run a **persistent native helper process** communicating over N
   2. Persistent process avoids per-call PowerShell startup latency and caches live `AutomationElement` references in memory.
   3. Direct access to UI Automation patterns (`Invoke`, `Value`, `SelectionItem`, `ExpandCollapse`, `Toggle`, `Scroll`, `ScrollItem`), `SendInput` with `KEYEVENTF_UNICODE` (full Korean/Unicode support), per-monitor DPI awareness (`PER_MONITOR_AWARE_V2`), and DPI-accurate GDI screenshots.
 
-### macOS: Native Swift Helper (`native/macos/DesktopControlMac.swift`)
+### macOS: Native Swift Helper (`native/macos/DesktopA11yMac.swift`)
 
 - **Compiler**: Apple `/usr/bin/swiftc` linking `ApplicationServices`, `AppKit`, and `CoreGraphics`.
 - **Why**:

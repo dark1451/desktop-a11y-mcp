@@ -22,7 +22,7 @@ import type {
 
 function resolveMacSourcePath(): string {
   const dir = path.dirname(fileURLToPath(import.meta.url));
-  return path.resolve(dir, "../../../native/macos/DesktopControlMac.swift");
+  return path.resolve(dir, "../../../native/macos/DesktopA11yMac.swift");
 }
 
 export class MacosBackend implements DesktopBackend {
@@ -32,7 +32,7 @@ export class MacosBackend implements DesktopBackend {
 
   constructor(sourcePath: string = resolveMacSourcePath()) {
     this.helper = new NdjsonHelperClient({
-      cacheKeyPrefix: "desktop-control-mac",
+      cacheKeyPrefix: "desktop-a11y-mac",
       sourcePath,
       binaryExtension: "",
       compile: async (src, out) => ({

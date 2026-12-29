@@ -14,11 +14,11 @@ try {
   execSync(`npm init -y`, { cwd: tmp, stdio: "ignore" });
   execSync(`npm install --prefix "${installDir}" "${tgz}"`, { stdio: "pipe" });
 
-  const binName = process.platform === "win32" ? "desktop-control.cmd" : "desktop-control";
+  const binName = process.platform === "win32" ? "desktop-a11y.cmd" : "desktop-a11y";
   const binPath = path.join(installDir, "node_modules", ".bin", binName);
   const ver = execSync(`"${binPath}" --version`, { encoding: "utf8" }).trim();
   if (!ver) {
-    throw new Error("desktop-control --version returned empty output");
+    throw new Error("desktop-a11y --version returned empty output");
   }
   console.log(`pack:smoke passed (version=${ver})`);
 } finally {

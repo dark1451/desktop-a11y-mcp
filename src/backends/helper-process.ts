@@ -51,13 +51,13 @@ export function resolveHelperCacheDir(
 ): string {
   if (platform === "win32") {
     const base = env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
-    return path.join(base, "desktop-control-mcp", "cache");
+    return path.join(base, "desktop-a11y-mcp", "cache");
   }
   if (platform === "darwin") {
-    return path.join(homeDir, "Library", "Caches", "desktop-control-mcp");
+    return path.join(homeDir, "Library", "Caches", "desktop-a11y-mcp");
   }
   const xdg = env.XDG_CACHE_HOME || path.join(homeDir, ".cache");
-  return path.join(xdg, "desktop-control-mcp");
+  return path.join(xdg, "desktop-a11y-mcp");
 }
 
 async function fileExists(filePath: string): Promise<boolean> {

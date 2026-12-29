@@ -26,13 +26,13 @@ export function resolveDefaultLogDir(
 ): string {
   if (platform === "win32") {
     const base = env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
-    return path.join(base, "desktop-control-mcp", "logs");
+    return path.join(base, "desktop-a11y-mcp", "logs");
   }
   if (platform === "darwin") {
-    return path.join(homeDir, "Library", "Application Support", "desktop-control-mcp", "logs");
+    return path.join(homeDir, "Library", "Application Support", "desktop-a11y-mcp", "logs");
   }
   const xdg = env.XDG_DATA_HOME || path.join(homeDir, ".local", "share");
-  return path.join(xdg, "desktop-control-mcp", "logs");
+  return path.join(xdg, "desktop-a11y-mcp", "logs");
 }
 
 function formatDateKey(date: Date): string {

@@ -1,11 +1,11 @@
 {
-  "name": "desktop-control-mcp",
+  "name": "desktop-a11y-mcp",
   "version": "0.1.0",
   "description": "Accessibility-first desktop control engine and local stdio MCP server for Windows (UI Automation) and macOS (AX)",
   "keywords": [
     "mcp",
     "model-context-protocol",
-    "desktop-control",
+    "desktop-a11y",
     "accessibility",
     "a11y",
     "ui-automation",
@@ -18,11 +18,11 @@
   "author": "Hyuk Theo Park (dark1451)",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dark1451/desktop-control-mcp.git"
+    "url": "git+https://github.com/dark1451/desktop-a11y-mcp.git"
   },
-  "homepage": "https://github.com/dark1451/desktop-control-mcp#readme",
+  "homepage": "https://github.com/dark1451/desktop-a11y-mcp#readme",
   "bugs": {
-    "url": "https://github.com/dark1451/desktop-control-mcp/issues"
+    "url": "https://github.com/dark1451/desktop-a11y-mcp/issues"
   },
   "type": "module",
   "packageManager": "pnpm@12.30.1",
@@ -30,7 +30,7 @@
     "node": ">=24.11.0"
   },
   "bin": {
-    "desktop-control": "./dist/cli/index.js"
+    "desktop-a11y": "dist/cli/index.js"
   },
   "exports": {
     ".": {
