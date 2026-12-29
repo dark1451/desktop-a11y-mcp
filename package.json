@@ -1,0 +1,74 @@
+{
+  "name": "desktop-control-mcp",
+  "version": "0.1.0",
+  "description": "Accessibility-first desktop control engine and local stdio MCP server for Windows (UI Automation) and macOS (AX)",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "desktop-control",
+    "accessibility",
+    "a11y",
+    "ui-automation",
+    "UI Automation",
+    "macos-accessibility",
+    "windows",
+    "macos"
+  ],
+  "license": "MIT",
+  "author": "Hyuk Theo Park (dark1451)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dark1451/desktop-control-mcp.git"
+  },
+  "homepage": "https://github.com/dark1451/desktop-control-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/dark1451/desktop-control-mcp/issues"
+  },
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "bin": {
+    "desktop-control": "./dist/cli/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "native",
+    ".cursor-plugin",
+    "plugin.json",
+    ".mcp.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "biome ci .",
+    "format": "biome format --write .",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "vitest run",
+    "pack:check": "node scripts/check-pack.mjs",
+    "pack:smoke": "node scripts/smoke-pack-install.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "^24.10.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  }
+}

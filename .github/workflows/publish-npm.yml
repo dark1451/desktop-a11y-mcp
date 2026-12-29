@@ -1,0 +1,204 @@
+name: Publish npm
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  gate:
+    name: version gate
+    if: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository
+        )
+      }}
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+      release: ${{ steps.decide.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - name: Resolve commit SHA
+        id: sha
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require green CI on this commit (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sha = "${{ steps.sha.outputs.sha }}";
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              workflow_id: "ci.yml",
+              head_sha: sha,
+              per_page: 20,
+            });
+            const ci = data.workflow_runs.filter((r) => r.path?.endsWith("/ci.yml"));
+            const ok = ci.some((r) => r.conclusion === "success");
+            if (!ok) {
+              core.setFailed(`No passing CI run found for commit ${sha}.`);
+            }
+
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
+
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 24
+
+      - name: Read package version
+        id: version
+        run: |
+          v=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Decide publish and release
+        id: decide
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set +e
+          out=$(npm view "desktop-control-mcp@${VERSION}" version 2>&1)
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            set +e
+            git_head=$(npm view "desktop-control-mcp@${VERSION}" gitHead 2>&1)
+            head_code=$?
+            set -e
+            if [ "$head_code" -ne 0 ]; then
+              printf '%s\n' "$git_head"
+              exit 1
+            fi
+            if [ -n "$git_head" ] && [ "$git_head" = "$SHA" ]; then
+              echo "release=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif printf '%s' "$out" | grep -q 'E404'; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "$out"
+            exit 1
+          fi
+
+  verify:
+    name: pack smoke verify
+    needs: gate
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: pnpm/action-setup@v4.1.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm pack:check
+      - run: pnpm pack:smoke
+
+  publish:
+    name: publish to npm
+    needs: [gate, verify]
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: pnpm/action-setup@v4.1.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - name: Use npm CLI with Trusted Publishing support (>= 11.5.1)
+        run: npm install -g npm@11
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Publish with npm Trusted Publishing (OIDC)
+        run: npm publish --access public
+
+  release:
+    name: tag and GitHub release
+    needs: [gate, publish]
+    if: >-
+      ${{
+        always() &&
+        needs.gate.result == 'success' &&
+        needs.gate.outputs.release == 'true' &&
+        (
+          needs.publish.result == 'success' ||
+          (needs.gate.outputs.publish == 'false' && needs.publish.result == 'skipped')
+        )
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - name: Create annotated tag
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          tag="v${{ needs.gate.outputs.version }}"
+          remote=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}")
+          if [ -n "$remote" ]; then
+            peeled=$(printf '%s\n' "$remote" | awk '/\^\{\}$/ { print $1 }')
+            direct=$(printf '%s\n' "$remote" | awk '!/\^\{\}$/ { print $1 }')
+            target=${peeled:-$direct}
+            if [ "$target" != "$SHA" ]; then
+              echo "Tag $tag already exists on a different commit ($target), expected $SHA"
+              exit 1
+            fi
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -a "$tag" "$SHA" -m "Release $tag"
+            git push origin "$tag"
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.gate.outputs.version }}
+          name: v${{ needs.gate.outputs.version }}
+          generate_release_notes: true
