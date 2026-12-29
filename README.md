@@ -74,7 +74,8 @@ await engine.dispose();
 | `act`           | Invoke accessibility action (`press`, `set_value`, `select`, `expand`, `collapse`, `toggle`, `scroll`, `focus`) with before/after diff |
 | `type_text`     | Enter Unicode text (including Korean/IME); prefers `set_value` when supported                                                          |
 | `press_keys`    | Send key combinations and special keys                                                                                                 |
-| `open`          | Launch an app or open a URL or file path                                                                                               |
+| `find_app`      | Find installed apps by display name and return launch targets (shortcuts, packaged apps, bundles, URL protocols, installed programs)   |
+| `open`          | Launch an app or open a URL or file path, then report whether a new window or process appeared                                         |
 | `focus_window`  | Bring a window to the foreground                                                                                                       |
 | `wait_for`      | Wait for element appearance, disappearance, value, or state with non-fatal timeout                                                     |
 | `screenshot`    | Vision fallback: capture full screen, window, or region as PNG with coordinate metadata                                                |

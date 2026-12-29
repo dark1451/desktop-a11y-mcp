@@ -54,6 +54,12 @@ export const pressKeysInputSchema = z.object({
 export const openInputSchema = z.object({
   target: z.string().min(1),
   args: z.array(z.string()).optional(),
+  verifyTimeoutMs: z.number().int().min(0).max(30_000).optional().default(5_000),
+});
+
+export const findAppInputSchema = z.object({
+  query: z.string().min(1),
+  maxResults: z.number().int().min(1).max(100).optional().default(20),
 });
 
 export const focusWindowInputSchema = z.object({
@@ -107,6 +113,7 @@ export type ActInput = z.infer<typeof actInputSchema>;
 export type TypeTextInput = z.infer<typeof typeTextInputSchema>;
 export type PressKeysInput = z.infer<typeof pressKeysInputSchema>;
 export type OpenInput = z.infer<typeof openInputSchema>;
+export type FindAppInput = z.infer<typeof findAppInputSchema>;
 export type FocusWindowInput = z.infer<typeof focusWindowInputSchema>;
 export type WaitForInput = z.infer<typeof waitForInputSchema>;
 export type ScreenshotInput = z.infer<typeof screenshotInputSchema>;

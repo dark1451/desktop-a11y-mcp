@@ -170,9 +170,35 @@ export interface PressKeysResult {
   keys: string[];
 }
 
+export type OpenStatus =
+  /** A new window or process appeared after the launch. */
+  | "appeared"
+  /** No new window or process, but a window matching the target was already open. */
+  | "already_running"
+  /** The target was a URL or protocol handed to a registered handler; the outcome is not verified. */
+  | "handed_off"
+  /** No new window or process was observed within the verification window. */
+  | "not_observed"
+  /** Verification was disabled (verifyTimeoutMs = 0). */
+  | "unverified";
+
 export interface OpenResult {
   target: string;
+  /** True when the OS accepted the launch request. */
   launched: boolean;
+  status: OpenStatus;
+  /** True only when a new window or process was observed. */
+  verified: boolean;
+  newWindows?: WindowInfo[];
+  newProcesses?: { pid: number; name: string }[];
+  waitedMs?: number;
+  hint?: string;
+}
+
+export interface FindAppResult {
+  query: string;
+  apps: import("../discovery/app-discovery.js").RankedAppEntry[];
+  truncated: boolean;
 }
 
 export interface FocusWindowResult {

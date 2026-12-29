@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.3] - 2026-12-29
+
+### Added
+
+- `find_app` tool: finds installed applications by display name (any language, case- and space-insensitive) and returns launch targets for `open`. Windows searches Start Menu and desktop shortcuts (`.lnk` and `.url`, all users and current user), the Apps folder including packaged apps, the installed programs list (Uninstall registry), and registered URL protocols. macOS searches application bundles in `/Applications`, `~/Applications`, and `/System/Applications`, plus Spotlight, and includes localized display names.
+- Each `find_app` result reports `kind` (`shortcut`, `url_shortcut`, `packaged_app`, `application`, `protocol`, `installed_program`), `launchTarget`, `preferred`, and when available the shortcut target, arguments, AppUserModelID, or protocol handler. Shortcut and launcher entries are ranked before raw executables from the installed programs list; `installed_program` entries report `hasShortcut`. URL protocols whose handler is the target of a matched entry are included as related entries.
+
+### Changed
+
+- `open` now verifies the launch: it snapshots windows and processes, launches, and polls for up to `verifyTimeoutMs` (default 5000, 0 disables). It returns `status`: `appeared` (new window or process observed), `already_running` (a matching window was already open), `handed_off` (URL, protocol, or internet shortcut handed to a registered handler; not verified), `not_observed` (nothing new appeared), or `unverified`, plus `verified`, `newWindows`, `newProcesses`, and a `hint`. `launched: true` now only means the OS accepted the request.
+- Tool descriptions tell clients to call `find_app` before `open` when the user names an app, and to prefer shortcut, packaged app, or protocol entries over raw executables.
+
 ## [0.1.2] - 2026-12-29
 
 ### Fixed

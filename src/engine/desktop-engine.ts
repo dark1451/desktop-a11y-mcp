@@ -6,10 +6,21 @@ import type { z } from "zod";
 import { setHelperEventListener } from "../backends/helper-process.js";
 import { selectBackend } from "../backends/select.js";
 import type { BackendInsertResult, DesktopBackend } from "../backends/types.js";
+import {
+  type AppCatalogEntry,
+  collectMacCatalog,
+  collectWindowsCatalog,
+  isHandlerUrl,
+  type ProcessSnapshotEntry,
+  rankApps,
+  readInternetShortcutUrl,
+  snapshotProcesses,
+} from "../discovery/app-discovery.js";
 import { ActionLogger, type ActionLoggerOptions, maskText } from "../logging/action-logger.js";
 import { DesktopToolError, fail, ok } from "../model/errors.js";
 import {
   actInputSchema,
+  findAppInputSchema,
   findElementsInputSchema,
   focusWindowInputSchema,
   listWindowsInputSchema,
@@ -27,6 +38,7 @@ import { diffElement, isSparseAccessibilityTree, pruneTree } from "../model/tree
 import type {
   ActResult,
   ElementSummary,
+  FindAppResult,
   FindElementsResult,
   FocusWindowResult,
   OpenResult,
@@ -48,6 +60,12 @@ export interface DesktopEngineOptions {
   backend?: DesktopBackend;
   logger?: ActionLogger;
   loggerOptions?: ActionLoggerOptions;
+  /** Override installed-app discovery (tests). */
+  appCatalog?: () => Promise<AppCatalogEntry[]>;
+  /** Override process listing used by open verification (tests). */
+  processSnapshot?: () => Promise<ProcessSnapshotEntry[]>;
+  /** Poll interval for open verification. */
+  openPollIntervalMs?: number;
 }
 
 interface CallTrace {
@@ -98,10 +116,37 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Processes spawned by the process snapshot itself (Windows tasklist and its console host, macOS ps). */
+const SNAPSHOT_PROCESS_NAMES = new Set(["tasklist.exe", "conhost.exe", "ps"]);
+
+function targetStem(target: string): string {
+  const base = target.split(/[\\/]/).pop() ?? target;
+  return base
+    .replace(/\.(exe|app|lnk|url)$/i, "")
+    .toLowerCase()
+    .replace(/\s+/g, "");
+}
+
+function findExistingWindow(windows: WindowInfo[], target: string): WindowInfo | undefined {
+  const stem = targetStem(target);
+  if (!stem) return undefined;
+  return windows.find((w) => {
+    const app = (w.appName ?? "").toLowerCase().replace(/\s+/g, "");
+    const title = (w.title ?? "").toLowerCase().replace(/\s+/g, "");
+    return (
+      (app.length > 0 && (app === stem || app.includes(stem) || stem.includes(app))) ||
+      title.includes(stem)
+    );
+  });
+}
+
 export class DesktopEngine {
   private readonly backend: DesktopBackend;
   private readonly logger: ActionLogger;
   private readonly vision: VisionCoordinateStore;
+  private readonly appCatalog: (() => Promise<AppCatalogEntry[]>) | undefined;
+  private readonly processSnapshot: () => Promise<ProcessSnapshotEntry[]>;
+  private readonly openPollIntervalMs: number;
 
   constructor(options: DesktopEngineOptions = {}) {
     this.backend = options.backend ?? selectBackend();
@@ -109,6 +154,10 @@ export class DesktopEngine {
       options.logger ??
       new ActionLogger({ version: readPackageVersion(), ...(options.loggerOptions ?? {}) });
     this.vision = new VisionCoordinateStore();
+    this.appCatalog = options.appCatalog;
+    this.processSnapshot =
+      options.processSnapshot ?? (() => snapshotProcesses(this.backend.platform));
+    this.openPollIntervalMs = options.openPollIntervalMs ?? 250;
     setHelperEventListener((event) => {
       void this.logger.logHelper(event);
     });
@@ -596,15 +645,121 @@ export class DesktopEngine {
     );
   }
 
+  private async loadCatalog(): Promise<AppCatalogEntry[]> {
+    if (this.appCatalog) return this.appCatalog();
+    if (this.backend.platform === "win32") return collectWindowsCatalog();
+    if (this.backend.platform === "darwin") return collectMacCatalog();
+    throw new DesktopToolError({
+      code: "UNSUPPORTED_PLATFORM",
+      message: "App discovery is supported on Windows and macOS only.",
+    });
+  }
+
+  async findApp(rawInput?: unknown): Promise<ToolResponse<FindAppResult>> {
+    return this.runTool(
+      "find_app",
+      findAppInputSchema,
+      rawInput,
+      (i) => i.query,
+      async (input) => {
+        const catalog = await this.loadCatalog();
+        const ranked = rankApps(catalog, input.query, input.maxResults);
+        const trace = currentTrace();
+        if (trace) trace.method = `catalog:${String(catalog.length)}`;
+        return ok({ query: input.query, apps: ranked.apps, truncated: ranked.truncated });
+      },
+    );
+  }
+
   async open(rawInput?: unknown): Promise<ToolResponse<OpenResult>> {
     return this.runTool(
       "open",
       openInputSchema,
       rawInput,
       (i) => i.target,
-      async (input) => {
+      async (input): Promise<ToolResponse<OpenResult>> => {
+        const timeoutMs = input.verifyTimeoutMs;
+        const shortcutUrl = await readInternetShortcutUrl(input.target);
+        const handedOff =
+          isHandlerUrl(input.target) || (shortcutUrl !== undefined && isHandlerUrl(shortcutUrl));
+
+        let beforeWindows: WindowInfo[] = [];
+        let beforeProcs: ProcessSnapshotEntry[] = [];
+        if (timeoutMs > 0) {
+          beforeWindows = await this.backend.listWindows(true).catch(() => []);
+          beforeProcs = await this.processSnapshot().catch(() => []);
+        }
+
         const res = await this.backend.open(input.target, input.args);
-        return ok(res);
+        const trace = currentTrace();
+
+        if (timeoutMs === 0) {
+          if (trace) trace.method = "unverified";
+          return ok({
+            target: res.target,
+            launched: res.launched,
+            status: "unverified",
+            verified: false,
+            waitedMs: 0,
+          });
+        }
+
+        const beforeWindowIds = new Set(beforeWindows.map((w) => w.windowId));
+        const beforePids = new Set(beforeProcs.map((p) => p.pid));
+        const started = performance.now();
+        let newWindows: WindowInfo[] = [];
+        let newProcesses: ProcessSnapshotEntry[] = [];
+        let latestWindows: WindowInfo[] = beforeWindows;
+        for (;;) {
+          await sleep(this.openPollIntervalMs);
+          latestWindows = await this.backend.listWindows(true).catch(() => latestWindows);
+          newWindows = latestWindows.filter((w) => !beforeWindowIds.has(w.windowId));
+          const procs = await this.processSnapshot().catch(() => []);
+          newProcesses = procs.filter(
+            (p) => !beforePids.has(p.pid) && !SNAPSHOT_PROCESS_NAMES.has(p.name.toLowerCase()),
+          );
+          if (newWindows.length > 0 || newProcesses.length > 0) break;
+          if (performance.now() - started >= timeoutMs) break;
+        }
+        const waitedMs = Math.round(performance.now() - started);
+
+        const base = { target: res.target, launched: res.launched, waitedMs };
+        if (newWindows.length > 0 || newProcesses.length > 0) {
+          if (trace) trace.method = "appeared";
+          return ok({
+            ...base,
+            status: "appeared",
+            verified: true,
+            ...(newWindows.length > 0 ? { newWindows } : {}),
+            ...(newProcesses.length > 0 ? { newProcesses } : {}),
+          });
+        }
+        if (handedOff) {
+          if (trace) trace.method = "handed_off";
+          return ok({
+            ...base,
+            status: "handed_off",
+            verified: false,
+            hint: "The target was handed to a registered URL or protocol handler. No new window or process was observed; check with list_windows whether the handler or the intended app appeared.",
+          });
+        }
+        const existing = findExistingWindow(latestWindows, input.target);
+        if (existing) {
+          if (trace) trace.method = "already_running";
+          return ok({
+            ...base,
+            status: "already_running",
+            verified: false,
+            hint: "No new window or process appeared, but a window that matches the target was already open. It may have been activated or reused.",
+          });
+        }
+        if (trace) trace.method = "not_observed";
+        return ok({
+          ...base,
+          status: "not_observed",
+          verified: false,
+          hint: "The OS accepted the launch request, but no new window or process appeared within verifyTimeoutMs. The target may not start when opened directly (for example an app that must be started by its launcher), may start slowly, or the name may be wrong. Use find_app to get the shortcut or launcher entry for the app, then open that launchTarget.",
+        });
       },
     );
   }
