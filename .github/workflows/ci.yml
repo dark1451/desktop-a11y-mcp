@@ -90,7 +90,12 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c '
             xfwm4 --compositor=off >/dev/null 2>&1 &
             WM_PID=$!
-            sleep 1
+            for _ in $(seq 1 30); do
+              if python3 -c "import ctypes; x=ctypes.CDLL('libX11.so.6'); d=x.XOpenDisplay(None); a=x.XInternAtom(d, b'_NET_SUPPORTING_WM_CHECK', 0); r=x.XRootWindow(d, x.XDefaultScreen(d)); t=ctypes.c_ulong(); f=ctypes.c_int(); n=ctypes.c_ulong(); b=ctypes.c_ulong(); p=ctypes.c_void_p(); x.XGetWindowProperty(d, r, a, 0, 1, 0, 0, ctypes.byref(t), ctypes.byref(f), ctypes.byref(n), ctypes.byref(b), ctypes.byref(p)); exit(0 if n.value > 0 else 1)" 2>/dev/null; then
+                break
+              fi
+              sleep 0.2
+            done
             node scripts/e2e-linux.mjs
             STATUS=$?
             kill $WM_PID 2>/dev/null || true

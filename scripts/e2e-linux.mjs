@@ -86,7 +86,9 @@ async function main() {
     for (let i = 0; i < 40; i++) {
       const lw = await engine.listWindows({ includeMinimized: true });
       assert.equal(lw.ok, true);
-      targetWin = lw.data.windows.find((w) => w.title === "DA11yE2EWindow");
+      targetWin = lw.data.windows.find(
+        (w) => w.title === "DA11yE2EWindow" && w.windowId.startsWith("linux-win-"),
+      );
       if (targetWin) break;
       await sleep(150);
     }

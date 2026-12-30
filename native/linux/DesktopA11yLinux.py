@@ -610,16 +610,19 @@ class X11Client:
         finally:
             self.libx11.XFree(mapping)
 
-    def _needs_shift(self, keysym: int, keycode: int) -> bool:
+    def _keymap_level(self, keysym: int, keycode: int) -> int:
+        """Returns 0 for unshifted, 1 for Shift, or -1 if only reachable via AltGr/higher level."""
         assert self.libx11 is not None and self.display
         kpk = ctypes.c_int()
         mapping = self.libx11.XGetKeyboardMapping(self.display, keycode, 1, ctypes.byref(kpk))
         if not mapping:
-            return False
+            return -1
         try:
-            if kpk.value >= 2 and mapping[0] != keysym and mapping[1] == keysym:
-                return True
-            return False
+            if kpk.value >= 1 and mapping[0] == keysym:
+                return 0
+            if kpk.value >= 2 and mapping[1] == keysym:
+                return 1
+            return -1
         finally:
             self.libx11.XFree(mapping)
 
@@ -635,9 +638,13 @@ class X11Client:
         kc = int(self.libx11.XKeysymToKeycode(self.display, keysym))
         temp_kc = 0
         needs_shift = False
-        if kc:
-            needs_shift = self._needs_shift(keysym, kc)
+        level = self._keymap_level(keysym, kc) if kc else -1
+        if level == 0:
+            needs_shift = False
+        elif level == 1:
+            needs_shift = True
         else:
+            # Keysym is unmapped or requires AltGr/higher keymap levels; map it cleanly at level 0.
             temp_kc = self._find_unused_keycode()
             if not temp_kc:
                 raise HelperError("ACTION_FAILED", f"No keycode available for keysym 0x{keysym:x}.")
@@ -738,10 +745,16 @@ class X11Client:
             )
         sw = int(self.libx11.XDisplayWidth(self.display, self.screen))
         sh = int(self.libx11.XDisplayHeight(self.display, self.screen))
-        cx = max(0, min(x, sw - 1))
-        cy = max(0, min(y, sh - 1))
-        cw = max(1, min(width, sw - cx))
-        ch = max(1, min(height, sh - cy))
+        x1 = max(0, x)
+        y1 = max(0, y)
+        x2 = min(sw, x + width)
+        y2 = min(sh, y + height)
+        if x2 <= x1 or y2 <= y1:
+            raise HelperError(
+                "COORDINATE_OUT_OF_RANGE",
+                "Requested capture region does not intersect the X11 screen.",
+            )
+        cx, cy, cw, ch = x1, y1, x2 - x1, y2 - y1
 
         global _last_x11_error
         _last_x11_error = False
@@ -1191,8 +1204,27 @@ def _find_atspi_window_for_x11(win_info: dict[str, Any]) -> Any | None:
                 return node
         if len(pid_matches) == 1:
             return pid_matches[0][1]
+        target_bounds = win_info.get("bounds")
+        if pid_matches and isinstance(target_bounds, dict):
+            best_node = None
+            best_dist = 10**9
+            for info, node in pid_matches:
+                b = info.get("bounds")
+                if not isinstance(b, dict):
+                    continue
+                dist = (
+                    abs(int(b.get("x", 0)) - int(target_bounds.get("x", 0)))
+                    + abs(int(b.get("y", 0)) - int(target_bounds.get("y", 0)))
+                    + abs(int(b.get("width", 0)) - int(target_bounds.get("width", 0)))
+                    + abs(int(b.get("height", 0)) - int(target_bounds.get("height", 0)))
+                )
+                if dist < best_dist:
+                    best_dist = dist
+                    best_node = node
+            if best_node is not None and best_dist <= 120:
+                return best_node
         if pid_matches:
-            return pid_matches[0][1]
+            return None
 
     # 2. Title match across all AT-SPI apps
     if target_title:
@@ -1206,22 +1238,37 @@ def _find_atspi_window_for_x11(win_info: dict[str, Any]) -> Any | None:
     return None
 
 
-def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
-    global next_a11y_win_seq
-    x11_wins = x11.list_ewmh_windows(include_minimized)
-    if x11_wins:
-        return x11_wins
+def _stable_a11y_window_id(pid: int, node: Any, fallback_idx: int) -> str:
+    try:
+        idx = node.get_index_in_parent()
+        if idx >= 0:
+            return f"linux-a11y-win-{pid}-{idx}"
+    except Exception:
+        pass
+    return f"linux-a11y-win-{pid}-{fallback_idx}"
 
-    # Fallback to AT-SPI windows (e.g. Wayland or WM without EWMH)
+
+def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
+    is_wayland = detect_session_type() == "wayland"
+    if not is_wayland:
+        x11_wins = x11.list_ewmh_windows(include_minimized)
+        if x11_wins:
+            return x11_wins
+
+    # On Wayland (where XWayland _NET_CLIENT_LIST omits native Wayland windows)
+    # or when no EWMH window manager is present, enumerate via AT-SPI with stable IDs.
     if Atspi is None:
-        return []
+        return x11.list_ewmh_windows(include_minimized) if is_wayland else []
     out: list[dict[str, Any]] = []
+    per_pid_idx: dict[int, int] = {}
     for info, node in _iter_atspi_windows():
         if info["isMinimized"] and not include_minimized:
             continue
-        wid = f"linux-a11y-win-{next_a11y_win_seq}"
-        next_a11y_win_seq += 1
-        a11y_window_cache[wid] = (info["pid"], node)
+        pid = int(info["pid"])
+        idx = per_pid_idx.get(pid, 0)
+        per_pid_idx[pid] = idx + 1
+        wid = _stable_a11y_window_id(pid, node, idx)
+        a11y_window_cache[wid] = (pid, node)
         entry = dict(info)
         entry["windowId"] = wid
         out.append(entry)
@@ -1396,6 +1443,8 @@ def handle_find_elements(p: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             continue
 
+    if stack:
+        truncated = True
     return {
         "windowId": win_info["windowId"],
         "matches": matches,
@@ -1791,14 +1840,61 @@ def handle_screenshot(p: dict[str, Any]) -> dict[str, Any]:
 
 
 def _spawn_detached(cmd: list[str]) -> int | None:
+    return _spawn_detached_cwd(cmd, None)
+
+
+def _spawn_detached_cwd(cmd: list[str], cwd: str | None) -> int | None:
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        cwd=cwd if (cwd and os.path.isdir(cwd)) else None,
         start_new_session=True,
     )
     return proc.pid
+
+
+def _parse_desktop_exec(desktop_path: str) -> tuple[list[str], str | None]:
+    import shlex
+    if not os.path.isfile(desktop_path):
+        return ([], None)
+    try:
+        with open(desktop_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return ([], None)
+    in_entry = False
+    exec_val = ""
+    cwd_val: str | None = None
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if not in_entry or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k == "Exec":
+            exec_val = v
+        elif k == "Path" and v:
+            cwd_val = v
+    if not exec_val:
+        return ([], cwd_val)
+    try:
+        tokens = shlex.split(exec_val)
+    except ValueError:
+        tokens = exec_val.split()
+    cleaned: list[str] = []
+    for tok in tokens:
+        if len(tok) == 2 and tok[0] == "%" and tok[1] in "fFuUdDnNickvm":
+            continue
+        cleaned.append(tok.replace("%%", "%"))
+    return (cleaned, cwd_val)
 
 
 def handle_open(p: dict[str, Any]) -> dict[str, Any]:
@@ -1821,13 +1917,14 @@ def handle_open(p: dict[str, Any]) -> dict[str, Any]:
             desktop_id = os.path.basename(target)
             _spawn_detached([gtk_launch, desktop_id, *args])
             return {"target": target, "launched": True}
-        if xdg_open:
-            _spawn_detached([xdg_open, target])
+        exec_cmd, exec_cwd = _parse_desktop_exec(target)
+        if exec_cmd:
+            _spawn_detached_cwd([*exec_cmd, *args], exec_cwd)
             return {"target": target, "launched": True}
         raise HelperError(
             "BACKEND_UNAVAILABLE",
-            "No desktop launcher (gio, gtk-launch, or xdg-open) is installed.",
-            hint="Install libglib2.0-bin or xdg-utils.",
+            "No desktop launcher (gio or gtk-launch) is installed and the .desktop file has no runnable Exec entry.",
+            hint="Install libglib2.0-bin (gio) or libgtk-3-bin (gtk-launch).",
         )
 
     if is_url:
