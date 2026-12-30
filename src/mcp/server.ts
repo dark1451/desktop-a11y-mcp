@@ -137,7 +137,7 @@ export function createDesktopMcpServer(
     {
       title: "Press Keys",
       description:
-        'Send a key combination or special key (e.g. ["Ctrl", "C"], ["Enter"], ["Tab"], ["Escape"], ["Alt", "F4"], ["Meta", "L"]). Pass elementId to target a specific element: on Windows its window is brought to the foreground first, and the keys are not sent (ACTION_FAILED) if that fails.',
+        'Send a key combination or special key (e.g. ["Ctrl", "C"], ["Enter"], ["Tab"], ["Escape"], ["Alt", "F4"], ["Meta", "L"]). Pass elementId to target a specific element: on Windows its window is brought to the foreground first, and the keys are not sent (ACTION_FAILED) if that fails. A successful result only means the keys were sent; take a screenshot or read the accessibility tree afterwards to verify the effect.',
       inputSchema: pressKeysInputSchema,
     },
     async (args) => formatJsonResult(await engine.pressKeys(args)),
@@ -191,7 +191,7 @@ export function createDesktopMcpServer(
     {
       title: "Capture Screenshot (Vision Fallback)",
       description:
-        "Vision fallback: capture the full screen, a window, or a region as PNG with coordinate metadata (width, height, origin, scaleFactor).",
+        'Vision fallback: capture the full screen, a window, or a region as PNG with coordinate metadata (width, height, origin, scaleFactor). Use it when read_tree or find_elements returns no useful elements, which happens for apps that do not expose an accessibility tree. target="region" captures a screen rectangle { x, y, width, height } in physical screen coordinates at native resolution, so small icons or numbers can be inspected closely; pointer coordinates relative to that image are mapped back using its origin. Clients may resize images before a model sees them, so pick pointer coordinates in the pixel space of the returned metadata (width x height), not in a resized preview.',
       inputSchema: screenshotInputSchema,
     },
     async (args) => formatScreenshotResult(await engine.screenshot(args)),
@@ -202,7 +202,7 @@ export function createDesktopMcpServer(
     {
       title: "Pointer Action (Vision Fallback)",
       description:
-        "Vision fallback: coordinate-based click, double_click, right_click, drag, scroll, or move. Coordinates default to the latest screenshot coordinate space.",
+        "Vision fallback: coordinate-based click, double_click, right_click, drag, scroll, or move. Coordinates default to the latest screenshot coordinate space (pixels of that screenshot as described by its metadata); pass screenshotId to use a specific earlier screenshot, such as a region capture. Prefer accessibility actions (act) when the target element is available in the accessibility tree. After a pointer action, take a screenshot to verify the result before the next action.",
       inputSchema: pointerInputSchema,
     },
     async (args) => formatJsonResult(await engine.pointer(args)),

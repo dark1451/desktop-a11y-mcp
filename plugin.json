@@ -1,6 +1,6 @@
 {
   "name": "desktop-a11y-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Accessibility-first desktop control MCP server for Windows, macOS, and Linux",
   "mcpServers": {
     "desktop-a11y": {
