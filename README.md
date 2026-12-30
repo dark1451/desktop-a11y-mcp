@@ -1,6 +1,6 @@
 # desktop-a11y-mcp
 
-Accessibility-first desktop control engine and local stdio MCP server for **Windows** (UI Automation) and **macOS** (Accessibility / AX API).
+Accessibility-first desktop control engine and local stdio MCP server for **Windows** (UI Automation), **macOS** (Accessibility / AX API), and **Linux** (AT-SPI + X11).
 
 ## Design Principles
 
@@ -12,7 +12,7 @@ Accessibility-first desktop control engine and local stdio MCP server for **Wind
 ## Requirements
 
 - **Node.js** `>= 24.11.0`
-- **Windows 10/11** (uses built-in .NET Framework `csc.exe` and Windows UI Automation) or **macOS** (uses Apple `swiftc` and Accessibility/AX API)
+- **Windows 10/11** (built-in .NET Framework `csc.exe` + UI Automation), **macOS** (Apple `swiftc` + Accessibility/AX API), or **Linux** (Ubuntu 24.04 / Debian 13, x64/arm64, Python 3 + PyGObject + AT-SPI + X11)
 
 ## Installation & MCP Client Configuration
 
@@ -59,6 +59,26 @@ await engine.dispose();
    - Open **System Settings > Privacy & Security > Screen & System Audio Recording** and enable the same app/terminal.
 3. Run the `status` tool to verify current permission status and see the exact settings path.
 
+### Linux (X11 first; Wayland partial)
+
+1. **System packages** (Debian 13 / Ubuntu 24.04):
+
+   ```bash
+   sudo apt install python3 python3-gi gir1.2-atspi-2.0 at-spi2-core libx11-6 libxtst6
+   ```
+
+   (Screenshots use X11 `XGetImage` + Python stdlib PNG encoding, so no extra image library is required. `libglib2.0-bin` provides `gio launch` for `.desktop` entries.)
+2. **AT-SPI accessibility**:
+   - Enable desktop accessibility if `status` reports `org.a11y.Status IsEnabled` is `false`:
+
+     ```bash
+     gsettings set org.gnome.desktop.interface toolkit-accessibility true
+     ```
+
+3. **X11 vs Wayland**:
+   - **X11**: Full support for AT-SPI trees/actions/text, EWMH window listing & focus, XTEST keyboard/pointer input, X11 screenshots, and `.desktop` app discovery/launch.
+   - **Wayland**: AT-SPI tree/actions/text and `.desktop` app discovery work, while X11 window management, XTEST keyboard/pointer input, and X11 screenshots degrade (reported in `status` under `capabilities`).
+
 ### Windows
 
 - Applications running with **Administrator (elevated) privileges** cannot be controlled by a standard-privilege `desktop-a11y` process due to Windows UIPI (User Interface Privilege Isolation). When this occurs, tools return `ELEVATED_TARGET` with an explanation.
@@ -88,6 +108,7 @@ Every tool call is logged as JSONL under the per-user app data directory and aut
 
 - Windows: `%LOCALAPPDATA%\desktop-a11y-mcp\logs`
 - macOS: `~/Library/Application Support/desktop-a11y-mcp/logs`
+- Linux: `${XDG_DATA_HOME:-~/.local/share}/desktop-a11y-mcp/logs`
 
 Files are named `actions-YYYY-MM-DD.jsonl` (UTC date).
 

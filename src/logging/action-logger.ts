@@ -86,8 +86,10 @@ export function resolveDefaultLogDir(
   if (platform === "darwin") {
     return path.join(homeDir, "Library", "Application Support", "desktop-a11y-mcp", "logs");
   }
-  const xdg = env.XDG_DATA_HOME || path.join(homeDir, ".local", "share");
-  return path.join(xdg, "desktop-a11y-mcp", "logs");
+  const rawXdg = env.XDG_DATA_HOME?.trim();
+  const xdg =
+    rawXdg && path.posix.isAbsolute(rawXdg) ? rawXdg : path.posix.join(homeDir, ".local", "share");
+  return path.posix.join(xdg, "desktop-a11y-mcp", "logs");
 }
 
 /**

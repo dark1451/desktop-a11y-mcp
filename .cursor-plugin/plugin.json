@@ -1,7 +1,7 @@
 {
   "name": "desktop-a11y-mcp",
-  "version": "0.1.3",
-  "description": "Accessibility-first desktop control MCP server for Windows and macOS",
+  "version": "0.2.0",
+  "description": "Accessibility-first desktop control MCP server for Windows, macOS, and Linux",
   "mcpServers": {
     "desktop-a11y": {
       "command": "npx",

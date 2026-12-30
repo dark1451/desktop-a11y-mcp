@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,7 +17,8 @@ export type AppEntrySource =
   | "uninstall_registry"
   | "url_protocol"
   | "applications_folder"
-  | "spotlight";
+  | "spotlight"
+  | "xdg_applications";
 
 /** One launchable entry discovered on the machine, before query matching. */
 export interface AppCatalogEntry {
@@ -92,7 +93,7 @@ export interface RankedAppEntry extends AppCatalogEntry {
 
 function baseNameNoExt(p: string): string {
   const b = p.split(/[\\/]/).pop() ?? p;
-  return b.replace(/\.(exe|app|lnk|url)$/i, "");
+  return b.replace(/\.(exe|app|lnk|url|desktop)$/i, "");
 }
 
 /**
@@ -487,6 +488,299 @@ export async function collectMacCatalog(
   return entries;
 }
 
+export interface ParsedDesktopEntry {
+  type?: string;
+  name?: string;
+  localizedNames: string[];
+  genericNames: string[];
+  keywords: string[];
+  exec?: string;
+  tryExec?: string;
+  workingDirectory?: string;
+  startupWmClass?: string;
+  hidden: boolean;
+  noDisplay: boolean;
+  mimeTypes: string[];
+}
+
+export function parseDesktopEntry(content: string): ParsedDesktopEntry {
+  const result: ParsedDesktopEntry = {
+    localizedNames: [],
+    genericNames: [],
+    keywords: [],
+    hidden: false,
+    noDisplay: false,
+    mimeTypes: [],
+  };
+  let inDesktopEntry = false;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("[") && line.endsWith("]")) {
+      inDesktopEntry = line === "[Desktop Entry]";
+      continue;
+    }
+    if (!inDesktopEntry) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim();
+    if (!value) continue;
+
+    if (key === "Type") result.type = value;
+    else if (key === "Name") result.name = value;
+    else if (/^Name\[[^\]]+\]$/.test(key)) result.localizedNames.push(value);
+    else if (key === "GenericName" || /^GenericName\[[^\]]+\]$/.test(key)) {
+      result.genericNames.push(value);
+    } else if (key === "Keywords" || /^Keywords\[[^\]]+\]$/.test(key)) {
+      for (const kw of value.split(";")) {
+        const trimmed = kw.trim();
+        if (trimmed) result.keywords.push(trimmed);
+      }
+    } else if (key === "Exec") result.exec = value;
+    else if (key === "TryExec") result.tryExec = value;
+    else if (key === "Path") result.workingDirectory = value;
+    else if (key === "StartupWMClass") result.startupWmClass = value;
+    else if (key === "Hidden") result.hidden = value.toLowerCase() === "true";
+    else if (key === "NoDisplay") result.noDisplay = value.toLowerCase() === "true";
+    else if (key === "MimeType") {
+      for (const mt of value.split(";")) {
+        const trimmed = mt.trim();
+        if (trimmed) result.mimeTypes.push(trimmed);
+      }
+    }
+  }
+  return result;
+}
+
+export function splitDesktopExec(execLine: string): { target?: string; args?: string } {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < execLine.length; i++) {
+    const ch = execLine[i] ?? "";
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < execLine.length) {
+        current += execLine[i + 1] ?? "";
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+    } else if (ch === "\\" && i + 1 < execLine.length) {
+      current += execLine[i + 1] ?? "";
+      i += 1;
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+
+  const cleaned: string[] = [];
+  for (const tok of tokens) {
+    if (/^%[fFuUdDnNickvm]$/.test(tok)) continue;
+    cleaned.push(tok.replace(/%%/g, "%"));
+  }
+  const [target, ...rest] = cleaned;
+  return {
+    ...(target ? { target } : {}),
+    ...(rest.length > 0 ? { args: rest.join(" ") } : {}),
+  };
+}
+
+async function isExecutableAvailable(cmd: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (path.isAbsolute(cmd)) {
+    try {
+      await access(cmd);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const pathEnv = env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    try {
+      await access(path.join(dir, cmd));
+      return true;
+    } catch {
+      // keep searching
+    }
+  }
+  return false;
+}
+
+export function resolveLinuxApplicationDirs(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+): string[] {
+  const rawDataHome = env.XDG_DATA_HOME?.trim();
+  const dataHome =
+    rawDataHome && path.posix.isAbsolute(rawDataHome)
+      ? rawDataHome
+      : path.posix.join(homeDir, ".local", "share");
+
+  const rawDataDirs = env.XDG_DATA_DIRS?.trim();
+  const dataDirs = (
+    rawDataDirs ? rawDataDirs.split(":") : ["/usr/local/share", "/usr/share"]
+  ).filter((d) => d.length > 0 && path.posix.isAbsolute(d));
+  if (dataDirs.length === 0) {
+    dataDirs.push("/usr/local/share", "/usr/share");
+  }
+
+  const candidates = [
+    path.posix.join(dataHome, "applications"),
+    path.posix.join(homeDir, ".local", "share", "flatpak", "exports", "share", "applications"),
+    ...dataDirs.map((d) => path.posix.join(d, "applications")),
+    "/var/lib/flatpak/exports/share/applications",
+    "/var/lib/snapd/desktop/applications",
+  ];
+  return [...new Set(candidates)];
+}
+
+async function listDesktopFiles(
+  rootDir: string,
+  relPrefix = "",
+  depth = 2,
+): Promise<{ id: string; fullPath: string }[]> {
+  const dir = relPrefix ? path.join(rootDir, relPrefix) : rootDir;
+  let items: Dirent[];
+  try {
+    items = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: { id: string; fullPath: string }[] = [];
+  for (const item of items) {
+    const rel = relPrefix ? path.join(relPrefix, item.name) : item.name;
+    const full = path.join(rootDir, rel);
+    if (item.name.endsWith(".desktop") && (item.isFile() || item.isSymbolicLink())) {
+      out.push({ id: rel.replaceAll(path.sep, "-"), fullPath: full });
+    } else if (depth > 0 && item.isDirectory() && !item.name.startsWith(".")) {
+      out.push(...(await listDesktopFiles(rootDir, rel, depth - 1)));
+    }
+  }
+  return out;
+}
+
+export async function collectLinuxCatalog(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+): Promise<AppCatalogEntry[]> {
+  const dirs = resolveLinuxApplicationDirs(env, homeDir);
+  const seenIds = new Set<string>();
+  const entries: AppCatalogEntry[] = [];
+  const seenProtocols = new Set<string>();
+
+  for (const dir of dirs) {
+    const files = await listDesktopFiles(dir);
+    for (const file of files) {
+      if (seenIds.has(file.id)) continue;
+      seenIds.add(file.id);
+
+      let content: string;
+      try {
+        content = await readFile(file.fullPath, "utf8");
+      } catch {
+        continue;
+      }
+      const parsed = parseDesktopEntry(content);
+      if (parsed.type !== "Application" || parsed.hidden || parsed.noDisplay || !parsed.name) {
+        continue;
+      }
+      if (parsed.tryExec && !(await isExecutableAvailable(parsed.tryExec, env))) {
+        continue;
+      }
+      const execParts = parsed.exec ? splitDesktopExec(parsed.exec) : {};
+      const aliasSet = new Set<string>();
+      for (const a of [
+        ...parsed.localizedNames,
+        ...parsed.genericNames,
+        ...parsed.keywords,
+        ...(parsed.startupWmClass ? [parsed.startupWmClass] : []),
+      ]) {
+        if (a && a !== parsed.name) aliasSet.add(a);
+      }
+      const aliases = [...aliasSet];
+
+      entries.push({
+        name: parsed.name,
+        launchTarget: file.fullPath,
+        kind: "shortcut",
+        source: "xdg_applications",
+        location: file.fullPath,
+        ...(execParts.target ? { shortcutTarget: execParts.target } : {}),
+        ...(execParts.args ? { arguments: execParts.args } : {}),
+        ...(parsed.workingDirectory ? { workingDirectory: parsed.workingDirectory } : {}),
+        ...(aliases.length > 0 ? { aliases } : {}),
+      });
+
+      for (const mt of parsed.mimeTypes) {
+        const m = /^x-scheme-handler\/([a-z0-9+.-]+)$/i.exec(mt);
+        if (!m?.[1]) continue;
+        const scheme = m[1].toLowerCase();
+        const protoKey = `${scheme}|${file.fullPath}`;
+        if (seenProtocols.has(protoKey)) continue;
+        seenProtocols.add(protoKey);
+        entries.push({
+          name: `${scheme}:// (${parsed.name})`,
+          launchTarget: `${scheme}://`,
+          kind: "protocol",
+          source: "url_protocol",
+          protocol: scheme,
+          handler: parsed.name,
+          ...(execParts.target ? { shortcutTarget: execParts.target } : {}),
+          aliases: [scheme, parsed.name, ...aliases],
+        });
+      }
+    }
+  }
+  return entries;
+}
+
+async function snapshotLinuxProcProcesses(): Promise<ProcessSnapshotEntry[] | null> {
+  let pids: string[];
+  try {
+    pids = await readdir("/proc");
+  } catch {
+    return null;
+  }
+  const out: ProcessSnapshotEntry[] = [];
+  await Promise.all(
+    pids.map(async (entry) => {
+      if (!/^\d+$/.test(entry)) return;
+      const pid = Number(entry);
+      let name = "";
+      try {
+        const cmdline = await readFile(`/proc/${entry}/cmdline`, "utf8");
+        const argv0 = cmdline.split("\0")[0]?.trim();
+        if (argv0) {
+          name = path.basename(argv0);
+        }
+      } catch {
+        // fallback to comm
+      }
+      if (!name) {
+        try {
+          name = (await readFile(`/proc/${entry}/comm`, "utf8")).trim();
+        } catch {
+          return;
+        }
+      }
+      if (name) out.push({ pid, name });
+    }),
+  );
+  return out;
+}
+
 export async function snapshotProcesses(
   platform: NodeJS.Platform = process.platform,
   runner: CommandRunner = defaultRunner,
@@ -499,6 +793,10 @@ export async function snapshotProcesses(
       if (m?.[1] && m[2]) out.push({ pid: Number(m[2]), name: m[1] });
     }
     return out;
+  }
+  if (platform === "linux" && runner === defaultRunner) {
+    const procList = await snapshotLinuxProcProcesses();
+    if (procList !== null) return procList;
   }
   const { stdout } = await runner("/bin/ps", ["-axo", "pid=,comm="]);
   const out: ProcessSnapshotEntry[] = [];

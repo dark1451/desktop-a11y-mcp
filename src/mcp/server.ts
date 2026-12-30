@@ -159,7 +159,7 @@ export function createDesktopMcpServer(
     {
       title: "Find Installed App",
       description:
-        "Find installed applications by display name (any language, case- and space-insensitive) and return launch targets for open. Searches Start Menu and desktop shortcuts, the Apps folder (including packaged apps), installed programs, and registered URL protocols on Windows; application bundles in the Applications folders and Spotlight on macOS. Each result has kind (shortcut, url_shortcut, packaged_app, application, protocol, installed_program), launchTarget, and when available the shortcut target and arguments. Prefer entries with preferred=true (shortcuts, packaged apps, protocols) over installed_program entries, which are raw executables; an installed_program with hasShortcut=false has no shortcut. A url_shortcut opens a URL through its handler, which may be a browser rather than the app. Use this before open whenever the user refers to an app by name.",
+        "Find installed applications by display name (any language, case- and space-insensitive) and return launch targets for open. Searches Start Menu and desktop shortcuts, the Apps folder (including packaged apps), installed programs, and registered URL protocols on Windows; application bundles in the Applications folders and Spotlight on macOS; .desktop entries across XDG, Flatpak, and Snap application directories (plus x-scheme-handler URL protocols) on Linux. Each result has kind (shortcut, url_shortcut, packaged_app, application, protocol, installed_program), launchTarget, and when available the shortcut target and arguments. Prefer entries with preferred=true (shortcuts, packaged apps, protocols) over installed_program entries, which are raw executables; an installed_program with hasShortcut=false has no shortcut. A url_shortcut opens a URL through its handler, which may be a browser rather than the app. Use this before open whenever the user refers to an app by name.",
       inputSchema: findAppInputSchema,
     },
     async (args) => formatJsonResult(await engine.findApp(args)),
@@ -213,7 +213,7 @@ export function createDesktopMcpServer(
     {
       title: "Desktop A11y Status",
       description:
-        "Check OS backend readiness, accessibility/screen-recording permission status with OS settings instructions, and action log directory.",
+        "Check OS backend readiness, accessibility/screen-recording permission status (including AT-SPI org.a11y.Status and X11/Wayland capabilities on Linux), missing dependency instructions, and action log directory.",
       inputSchema: statusInputSchema,
     },
     async (args) => formatJsonResult(await engine.status(args)),

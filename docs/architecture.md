@@ -5,7 +5,7 @@
 `desktop-a11y-mcp` enforces strict separation of concerns:
 
 - `src/model/`: OS-neutral tool model (roles, states, actions, schemas, tree pruning, element diffing, structured errors). Zero OS or MCP dependencies.
-- `src/backends/`: Pure `DesktopBackend` interface plus isolated OS backends (`windows/`, `macos/`) and a reusable NDJSON helper client (`helper-process.ts`).
+- `src/backends/`: Pure `DesktopBackend` interface plus isolated OS backends (`windows/`, `macos/`, `linux/`) and a reusable NDJSON helper client (`helper-process.ts`) supporting both compiled helpers and interpreter scripts.
 - `src/vision/`: Vision fallback coordinate mapping (`VisionCoordinateStore`) between screenshot space and physical screen space (supporting negative multi-monitor coordinates and DPI scaling).
 - `src/logging/`: Daily JSONL action logger under per-user app data directory with automatic 7-day retention pruning.
 - `src/engine/`: Core `DesktopEngine` orchestration (validation, accessibility-first execution, before/after diffing, non-fatal `wait_for`, vision fallback hints, logging). Exported as a standalone library.
@@ -33,3 +33,11 @@ Both OS backends run a **persistent native helper process** communicating over N
   1. First-class access to Apple's official Accessibility (`AXUIElement`), `NSWorkspace`, and `CGEvent` APIs without third-party native addon fragility.
   2. Persistent process caches live `AXUIElement` handles in memory for low-latency `act` and `read_element` calls.
   3. Cleanly checks `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()` to report exact System Settings locations when permissions are missing.
+
+### Linux: Python 3 + PyGObject AT-SPI & X11 Helper (`native/linux/DesktopA11yLinux.py`)
+
+- **Runtime**: System `python3` with `python3-gi`, `gir1.2-atspi-2.0`, `at-spi2-core`, and `ctypes` bindings to `libX11.so.6` and `libXtst.so.6`.
+- **Why**:
+  1. No C/Rust compiler required on end-user Ubuntu 24.04 / Debian 13 machines (x64 or arm64).
+  2. Direct access to `gi.repository.Atspi` (`Accessible`, `Component`, `Action`, `Text`, `EditableText`, `Value`, `Selection`) and session D-Bus `org.a11y.Status`.
+  3. EWMH window enumeration (`_NET_CLIENT_LIST`, `_NET_ACTIVE_WINDOW`) linked to AT-SPI frames, XTEST keyboard/pointer input, and dependency-free `XGetImage` + stdlib `zlib` PNG screenshots on X11, with explicit capability degradation reported on Wayland.

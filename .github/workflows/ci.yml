@@ -53,6 +53,55 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
+  test-linux:
+    name: test (ubuntu-latest, node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: pnpm/action-setup@v4.1.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  e2e-linux:
+    name: e2e (ubuntu-latest, Xvfb + AT-SPI + GTK3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: pnpm/action-setup@v4.1.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install Linux X11, AT-SPI, and GTK3 runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xfwm4 dbus-x11 at-spi2-core \
+            python3 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 \
+            libx11-6 libxtst6 libglib2.0-bin
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Run Linux X11 + AT-SPI E2E
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c '
+            xfwm4 --compositor=off >/dev/null 2>&1 &
+            WM_PID=$!
+            for _ in $(seq 1 30); do
+              if python3 -c "import ctypes; x=ctypes.CDLL('libX11.so.6'); d=x.XOpenDisplay(None); a=x.XInternAtom(d, b'_NET_SUPPORTING_WM_CHECK', 0); r=x.XRootWindow(d, x.XDefaultScreen(d)); t=ctypes.c_ulong(); f=ctypes.c_int(); n=ctypes.c_ulong(); b=ctypes.c_ulong(); p=ctypes.c_void_p(); x.XGetWindowProperty(d, r, a, 0, 1, 0, 0, ctypes.byref(t), ctypes.byref(f), ctypes.byref(n), ctypes.byref(b), ctypes.byref(p)); exit(0 if n.value > 0 else 1)" 2>/dev/null; then
+                break
+              fi
+              sleep 0.2
+            done
+            node scripts/e2e-linux.mjs
+            STATUS=$?
+            kill $WM_PID 2>/dev/null || true
+            exit $STATUS
+          '
+
   build:
     name: build
     runs-on: ubuntu-latest
@@ -70,7 +119,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint, typecheck, test-windows, build]
+    needs: [lint, typecheck, test-windows, test-linux, e2e-linux, build]
     runs-on: ubuntu-latest
     steps:
       - name: Verify required jobs

@@ -49,6 +49,20 @@ export interface HelperCompileSpec {
   onEvent?: HelperEventListener;
 }
 
+export interface HelperScriptSpec {
+  cacheKeyPrefix: string;
+  interpreter: string;
+  interpreterArgs?: string[];
+  scriptPath: string;
+  onEvent?: HelperEventListener;
+}
+
+export type HelperSpec = HelperCompileSpec | HelperScriptSpec;
+
+function isScriptSpec(spec: HelperSpec): spec is HelperScriptSpec {
+  return "interpreter" in spec && "scriptPath" in spec;
+}
+
 const VALID_ERROR_CODES = new Set<ErrorCode>([
   "INVALID_INPUT",
   "ELEMENT_NOT_FOUND",
@@ -77,8 +91,9 @@ export function resolveHelperCacheDir(
   if (platform === "darwin") {
     return path.join(homeDir, "Library", "Caches", "desktop-a11y-mcp");
   }
-  const xdg = env.XDG_CACHE_HOME || path.join(homeDir, ".cache");
-  return path.join(xdg, "desktop-a11y-mcp");
+  const rawXdg = env.XDG_CACHE_HOME?.trim();
+  const xdg = rawXdg && path.posix.isAbsolute(rawXdg) ? rawXdg : path.posix.join(homeDir, ".cache");
+  return path.posix.join(xdg, "desktop-a11y-mcp");
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
@@ -149,7 +164,7 @@ export async function ensureCompiledHelper(spec: HelperCompileSpec): Promise<str
 }
 
 export class NdjsonHelperClient {
-  private readonly spec: HelperCompileSpec;
+  private readonly spec: HelperSpec;
   private proc: ChildProcessWithoutNullStreams | null = null;
   private startPromise: Promise<void> | null = null;
   private nextId = 1;
@@ -166,7 +181,7 @@ export class NdjsonHelperClient {
     }
   >();
 
-  constructor(spec: HelperCompileSpec) {
+  constructor(spec: HelperSpec) {
     this.spec = spec;
   }
 
@@ -181,8 +196,24 @@ export class NdjsonHelperClient {
       if (this.startCount > 0) {
         emit(this.spec.onEvent, { event: "helper_restart", helper: this.spec.cacheKeyPrefix });
       }
-      const binPath = await ensureCompiledHelper(this.spec);
-      const proc = spawn(binPath, [], {
+      let spawnCommand: string;
+      let spawnArgs: string[];
+      if (isScriptSpec(this.spec)) {
+        if (!(await fileExists(this.spec.scriptPath))) {
+          throw new DesktopToolError(
+            createFailure(
+              "BACKEND_UNAVAILABLE",
+              `Native helper script not found at ${this.spec.scriptPath}.`,
+            ),
+          );
+        }
+        spawnCommand = this.spec.interpreter;
+        spawnArgs = [...(this.spec.interpreterArgs ?? []), this.spec.scriptPath];
+      } else {
+        spawnCommand = await ensureCompiledHelper(this.spec);
+        spawnArgs = [];
+      }
+      const proc = spawn(spawnCommand, spawnArgs, {
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });

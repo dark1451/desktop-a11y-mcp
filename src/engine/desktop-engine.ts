@@ -9,6 +9,7 @@ import { selectBackend } from "../backends/select.js";
 import type { BackendInsertResult, DesktopBackend } from "../backends/types.js";
 import {
   type AppCatalogEntry,
+  collectLinuxCatalog,
   collectMacCatalog,
   collectWindowsCatalog,
   isHandlerUrl,
@@ -195,7 +196,7 @@ function findResolvedWindow(
 function targetStem(target: string): string {
   const base = target.split(/[\\/]/).pop() ?? target;
   return base
-    .replace(/\.(exe|app|lnk|url)$/i, "")
+    .replace(/\.(exe|app|lnk|url|desktop)$/i, "")
     .toLowerCase()
     .replace(/\s+/g, "");
 }
@@ -223,7 +224,7 @@ function launchName(value: string): string {
 /** Identify targets that name an application, as opposed to a document, folder, or URL. */
 async function isApplicationTarget(target: string): Promise<boolean> {
   const t = target.replace(/\/+$/, "");
-  if (/^shell:AppsFolder[\\/]/i.test(t) || /\.(exe|app|lnk)$/i.test(t)) return true;
+  if (/^shell:AppsFolder[\\/]/i.test(t) || /\.(exe|app|lnk|desktop)$/i.test(t)) return true;
   if (isHandlerUrl(t)) return false;
   const base = t.split(/[\\/]/).pop() ?? t;
   if (!base || base.includes(".")) return false;
@@ -768,9 +769,10 @@ export class DesktopEngine {
     if (this.appCatalog) return this.appCatalog();
     if (this.backend.platform === "win32") return collectWindowsCatalog();
     if (this.backend.platform === "darwin") return collectMacCatalog();
+    if (this.backend.platform === "linux") return collectLinuxCatalog();
     throw new DesktopToolError({
       code: "UNSUPPORTED_PLATFORM",
-      message: "App discovery is supported on Windows and macOS only.",
+      message: "App discovery is supported on Windows, macOS, and Linux only.",
     });
   }
 
@@ -849,11 +851,12 @@ export class DesktopEngine {
           resolvedPromise ??= this.resolveLaunchNames(input.target).catch(() => [] as string[]);
           return resolvedPromise;
         };
-        // Resolve Windows shortcuts and packaged apps while the application is starting.
+        // Resolve Windows shortcuts/packaged apps and Linux .desktop files while the application is starting.
         if (
           correlated &&
-          this.backend.platform === "win32" &&
-          /(?:\.lnk$|^shell:AppsFolder[\\/])/i.test(input.target)
+          ((this.backend.platform === "win32" &&
+            /(?:\.lnk$|^shell:AppsFolder[\\/])/i.test(input.target)) ||
+            (this.backend.platform === "linux" && /\.desktop$/i.test(input.target)))
         ) {
           void resolvedNames();
         }
@@ -1158,6 +1161,15 @@ export class DesktopEngine {
           logDirectory: this.logger.logDir,
           logRetentionDays: this.logger.retentionDays,
         };
+        if (info.capabilities !== undefined) {
+          result.capabilities = info.capabilities;
+        }
+        if (info.missingDependencies !== undefined) {
+          result.missingDependencies = info.missingDependencies;
+        }
+        if (info.installCommand !== undefined) {
+          result.installCommand = info.installCommand;
+        }
         if (info.elevationNote !== undefined) {
           result.elevationNote = info.elevationNote;
         }
