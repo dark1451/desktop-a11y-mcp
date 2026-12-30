@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- Linux backend (`linux-atspi-x11`) via a persistent Python 3 + PyGObject (`gi.repository.Atspi`) + X11 (`libX11` / `libXtst`) NDJSON helper (`native/linux/DesktopA11yLinux.py`), targeting Ubuntu 24.04 and Debian 13 (x64 and arm64).
+- Accessibility tree reading (`read_tree`, `find_elements`, `read_element`), actions (`act`), and accessibility text editing (`set_value`, `insert_text` with Unicode/Korean/emoji caret placement and `VERIFY_FAILED` checks) through AT-SPI.
+- X11 EWMH window enumeration (`_NET_CLIENT_LIST`, `_NET_ACTIVE_WINDOW`) linked to AT-SPI frames, window focus, XTEST keyboard/pointer input, and dependency-free X11 `XGetImage` PNG screenshots.
+- Linux `find_app` discovery reading `.desktop` entries from `XDG_DATA_HOME`, `XDG_DATA_DIRS`, Flatpak exports, and Snap (`/var/lib/snapd/desktop/applications`), honoring localized `Name[*]`, `Keywords`, `Hidden`, `NoDisplay`, `TryExec`, and `x-scheme-handler` URL protocols, plus `gio launch` / `gtk-launch` / `xdg-open` launching and `/proc` process snapshots.
+- `status` reporting on Linux for `org.a11y.Status` `IsEnabled`, missing system packages with apt install instructions, and X11 vs Wayland capability degradation.
+- `NdjsonHelperClient` interpreter-script support (`HelperScriptSpec`) and XDG spec compliance (ignoring relative `XDG_*` environment values).
+- Linux unit test and Xvfb + AT-SPI + GTK3 E2E jobs in GitHub Actions CI.
+
 ## [0.1.3] - 2026-12-29
 
 ### Added

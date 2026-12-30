@@ -1,6 +1,11 @@
-import { access, readdir } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { type CommandRunner, defaultRunner } from "./app-discovery.js";
+import {
+  type CommandRunner,
+  defaultRunner,
+  parseDesktopEntry,
+  splitDesktopExec,
+} from "./app-discovery.js";
 
 const WINDOWS_RESOLVE_SCRIPT = [
   "$ErrorActionPreference = 'SilentlyContinue'",
@@ -118,6 +123,19 @@ export async function resolveLaunchNames(
             .filter(Boolean),
         ),
       ];
+    }
+    if (platform === "linux" && /\.desktop$/i.test(target)) {
+      const content = await readFile(target, "utf8");
+      const parsed = parseDesktopEntry(content);
+      const names = new Set<string>();
+      if (parsed.name) names.add(parsed.name);
+      for (const loc of parsed.localizedNames) names.add(loc);
+      if (parsed.startupWmClass) names.add(parsed.startupWmClass);
+      if (parsed.exec) {
+        const execParts = splitDesktopExec(parsed.exec);
+        if (execParts.target) names.add(path.basename(execParts.target));
+      }
+      return [...names];
     }
     if (platform === "darwin" && /\.app\/?$/i.test(target)) {
       const bundle = target.replace(/\/+$/, "");

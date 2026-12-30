@@ -16,6 +16,7 @@ const required = [
   "LICENSE",
   "native/windows/DesktopA11yWin.cs",
   "native/macos/DesktopA11yMac.swift",
+  "native/linux/DesktopA11yLinux.py",
   "plugin.json",
   ".cursor-plugin/plugin.json",
   ".mcp.json",

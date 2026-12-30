@@ -255,6 +255,16 @@ export interface PermissionEntry {
   note?: string;
 }
 
+export interface BackendCapabilities {
+  sessionType?: string;
+  accessibilityTree?: boolean;
+  textInput?: boolean;
+  appDiscovery?: boolean;
+  windowManagement?: boolean;
+  keyboardAndPointer?: boolean;
+  screenshot?: boolean;
+}
+
 export interface StatusResult {
   platform: NodeJS.Platform;
   backend: string;
@@ -263,6 +273,9 @@ export interface StatusResult {
     accessibility: PermissionEntry;
     screenRecording?: PermissionEntry;
   };
+  capabilities?: BackendCapabilities;
+  missingDependencies?: string[];
+  installCommand?: string;
   elevationNote?: string;
   logDirectory: string;
   logRetentionDays: number;

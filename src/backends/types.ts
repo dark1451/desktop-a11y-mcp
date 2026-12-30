@@ -1,4 +1,5 @@
 import type {
+  BackendCapabilities,
   ElementAction,
   ElementNode,
   ElementSummary,
@@ -76,6 +77,9 @@ export interface BackendStatusInfo {
     accessibility: PermissionEntry;
     screenRecording?: PermissionEntry;
   };
+  capabilities?: BackendCapabilities;
+  missingDependencies?: string[];
+  installCommand?: string;
   elevationNote?: string;
 }
 
