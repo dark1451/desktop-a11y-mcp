@@ -1224,7 +1224,11 @@ def _find_atspi_window_for_x11(win_info: dict[str, Any]) -> Any | None:
             if best_node is not None and best_dist <= 120:
                 return best_node
         if pid_matches:
-            return None
+            raise HelperError(
+                "WINDOW_NOT_FOUND",
+                f"Multiple AT-SPI windows share PID {target_pid} and none uniquely matches X11 window '{target_title}'.",
+                hint="Focus the target window or ensure it has a distinct title, then retry.",
+            )
 
     # 2. Title match across all AT-SPI apps
     if target_title:
@@ -1238,14 +1242,20 @@ def _find_atspi_window_for_x11(win_info: dict[str, Any]) -> Any | None:
     return None
 
 
-def _stable_a11y_window_id(pid: int, node: Any, fallback_idx: int) -> str:
-    try:
-        idx = node.get_index_in_parent()
-        if idx >= 0:
-            return f"linux-a11y-win-{pid}-{idx}"
-    except Exception:
-        pass
-    return f"linux-a11y-win-{pid}-{fallback_idx}"
+def _get_or_alloc_a11y_window_id(pid: int, node: Any) -> str:
+    global next_a11y_win_seq
+    for existing_id, (cached_pid, cached_node) in list(a11y_window_cache.items()):
+        if cached_pid != pid:
+            continue
+        try:
+            if cached_node == node:
+                return existing_id
+        except Exception:
+            continue
+    wid = f"linux-a11y-win-{next_a11y_win_seq}"
+    next_a11y_win_seq += 1
+    a11y_window_cache[wid] = (pid, node)
+    return wid
 
 
 def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
@@ -1260,15 +1270,11 @@ def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
     if Atspi is None:
         return x11.list_ewmh_windows(include_minimized) if is_wayland else []
     out: list[dict[str, Any]] = []
-    per_pid_idx: dict[int, int] = {}
     for info, node in _iter_atspi_windows():
         if info["isMinimized"] and not include_minimized:
             continue
         pid = int(info["pid"])
-        idx = per_pid_idx.get(pid, 0)
-        per_pid_idx[pid] = idx + 1
-        wid = _stable_a11y_window_id(pid, node, idx)
-        a11y_window_cache[wid] = (pid, node)
+        wid = _get_or_alloc_a11y_window_id(pid, node)
         entry = dict(info)
         entry["windowId"] = wid
         out.append(entry)
@@ -1277,34 +1283,45 @@ def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
 
 def resolve_window(window_id: str | None) -> tuple[dict[str, Any], Any | None, int | None]:
     """Returns (WindowInfo, atspi_node_or_None, xid_or_None)."""
-    wins = list_windows(True)
     if window_id:
-        if window_id.startswith("linux-win-"):
+        if window_id.startswith("linux-a11y-win-"):
+            cached = a11y_window_cache.get(window_id)
+            if cached is None:
+                raise HelperError("WINDOW_NOT_FOUND", f"Window not found: {window_id}")
+            pid, node = cached
             try:
-                xid = int(window_id.removeprefix("linux-win-"))
-            except ValueError as err:
-                raise HelperError("WINDOW_NOT_FOUND", f"Invalid windowId: {window_id}") from err
-            for w in wins:
-                if w["windowId"] == window_id:
-                    return (w, _find_atspi_window_for_x11(w), xid)
-            raise HelperError("WINDOW_NOT_FOUND", f"Window not found: {window_id}")
-        if window_id in a11y_window_cache:
-            pid, node = a11y_window_cache[window_id]
-            title = ""
-            try:
+                _ = node.get_role()
                 title = node.get_name() or ""
-            except Exception:
-                pass
+                ss = node.get_state_set()
+                is_focused = bool(ss and Atspi is not None and ss.contains(Atspi.StateType.ACTIVE))
+                is_minimized = bool(ss and Atspi is not None and ss.contains(Atspi.StateType.ICONIFIED))
+                bounds = read_bounds(node, node_interfaces(node))
+            except Exception as err:
+                a11y_window_cache.pop(window_id, None)
+                raise HelperError("WINDOW_NOT_FOUND", f"Window is no longer available: {window_id}") from err
             info: dict[str, Any] = {
                 "windowId": window_id,
                 "appName": _proc_name(pid) or "unknown",
                 "pid": pid,
                 "title": title,
-                "isFocused": False,
-                "isMinimized": False,
+                "isFocused": is_focused,
+                "isMinimized": is_minimized,
             }
+            if bounds:
+                info["bounds"] = bounds
             return (info, node, None)
+        if window_id.startswith("linux-win-"):
+            try:
+                xid = int(window_id.removeprefix("linux-win-"))
+            except ValueError as err:
+                raise HelperError("WINDOW_NOT_FOUND", f"Invalid windowId: {window_id}") from err
+            wins = list_windows(True)
+            for w in wins:
+                if w["windowId"] == window_id:
+                    return (w, _find_atspi_window_for_x11(w), xid)
+            raise HelperError("WINDOW_NOT_FOUND", f"Window not found: {window_id}")
         raise HelperError("WINDOW_NOT_FOUND", f"Window not found: {window_id}")
+    wins = list_windows(True)
 
     # Default: focused window, else first non-minimized window
     focused = next((w for w in wins if w.get("isFocused")), None)
