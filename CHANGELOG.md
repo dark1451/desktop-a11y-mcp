@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1] - 2026-12-30
+
+### Added
+
+- Action log details for diagnosing vision-based interactions: `pointer` records `coordinateSpace`, input `x`/`y` (and drag `toX`/`toY`), mapped screen coordinates, the screenshot actually used, and that screenshot's `scaleFactor`, origin, size, and target; `screenshot` records target, requested region, width, height, origin, `scaleFactor`, and PNG byte size (never image data); `read_tree` records `totalVisited`, `returnedCount`, `truncated`, and `visionFallbackRecommended`; `find_elements` records `matchCount` and `truncated`; `press_keys` records the keys and optional `elementId`. Text masking rules are unchanged.
+
+### Changed
+
+- Tool descriptions: `screenshot` notes that it is the fallback when accessibility reads return no useful elements, that `target="region"` captures a screen rectangle at native resolution for close inspection of small icons or numbers, and that pointer coordinates must be in the pixel space of the returned metadata because clients may resize images. `pointer` and `press_keys` ask clients to verify the result with a screenshot or accessibility read afterwards, and `pointer` recommends accessibility actions when the element is in the tree.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

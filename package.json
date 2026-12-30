@@ -1,6 +1,6 @@
 {
   "name": "desktop-a11y-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Accessibility-first desktop control engine and local stdio MCP server for Windows (UI Automation), macOS (AX), and Linux (AT-SPI / X11)",
   "keywords": [
     "mcp",

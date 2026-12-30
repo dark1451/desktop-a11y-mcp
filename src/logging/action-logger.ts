@@ -31,6 +31,12 @@ export interface ActionLogEntry {
   };
   /** Masked summary of text arguments (type_text text, act set_value value). */
   text?: Record<string, MaskedText>;
+  /**
+   * Tool-specific diagnostic fields (pointer coordinate mapping, screenshot
+   * dimensions, tree element counts, pressed keys). Never contains image data
+   * or unmasked text input.
+   */
+  details?: Record<string, unknown>;
   /** Debug level only: full tool arguments with image data removed. */
   args?: unknown;
   /** Debug level only: full tool result with image data removed. */

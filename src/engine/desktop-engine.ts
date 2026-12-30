@@ -77,6 +77,7 @@ interface CallTrace {
   method?: string;
   fallback?: boolean;
   verification?: TextVerification;
+  details?: Record<string, unknown>;
 }
 
 const traceStorage = new AsyncLocalStorage<CallTrace>();
@@ -345,6 +346,7 @@ export class DesktopEngine {
       ...(trace.method !== undefined ? { method: trace.method } : {}),
       ...(trace.fallback !== undefined ? { fallback: trace.fallback } : {}),
       ...(trace.verification !== undefined ? { verification: trace.verification } : {}),
+      ...(trace.details !== undefined ? { details: trace.details } : {}),
       ...(textSummary !== undefined ? { text: textSummary } : {}),
       ...(this.logger.debug ? { args: input, result: response } : {}),
       ...(!response.ok
@@ -401,6 +403,17 @@ export class DesktopEngine {
         };
         if (pruned.continueHint !== undefined) result.continueHint = pruned.continueHint;
         if (sparsity.reason !== undefined) result.visionFallbackReason = sparsity.reason;
+        const trace = currentTrace();
+        if (trace) {
+          trace.details = {
+            totalVisited: pruned.totalVisited,
+            returnedCount: pruned.returnedCount,
+            truncated: pruned.truncated,
+            visionFallbackRecommended: sparsity.sparse,
+            maxDepth: input.maxDepth,
+            maxElements: input.maxElements,
+          };
+        }
         return ok(result);
       },
     );
@@ -425,6 +438,13 @@ export class DesktopEngine {
           role: input.role,
           maxResults: input.maxResults,
         });
+        const trace = currentTrace();
+        if (trace) {
+          trace.details = {
+            matchCount: res.matches.length,
+            truncated: res.truncated,
+          };
+        }
         return ok(res);
       },
     );
@@ -759,6 +779,13 @@ export class DesktopEngine {
       rawInput,
       (i) => i.keys.join("+"),
       async (input) => {
+        const trace = currentTrace();
+        if (trace) {
+          trace.details = {
+            keys: input.keys,
+            ...(input.elementId !== undefined ? { elementId: input.elementId } : {}),
+          };
+        }
         await this.backend.pressKeys(input.keys, input.elementId);
         return ok({ keys: input.keys });
       },
@@ -1079,6 +1106,23 @@ export class DesktopEngine {
           region: input.region,
         });
         this.vision.record(shot.metadata);
+        const trace = currentTrace();
+        if (trace) {
+          const meta = shot.metadata;
+          trace.details = {
+            target: meta.target,
+            ...(meta.windowId !== undefined ? { windowId: meta.windowId } : {}),
+            ...(input.target === "region" && input.region
+              ? { requestedRegion: { ...input.region } }
+              : {}),
+            width: meta.width,
+            height: meta.height,
+            originX: meta.originX,
+            originY: meta.originY,
+            scaleFactor: meta.scaleFactor,
+            byteSize: Buffer.byteLength(shot.base64Png, "base64"),
+          };
+        }
         return ok(shot);
       },
     );
@@ -1098,6 +1142,19 @@ export class DesktopEngine {
           return fail("INVALID_INPUT", 'Pointer action "scroll" requires direction.');
         }
 
+        const trace = currentTrace();
+        const details: Record<string, unknown> = {
+          action: input.action,
+          coordinateSpace: input.coordinateSpace,
+          x: input.x,
+          y: input.y,
+          ...(input.action === "drag" ? { toX: input.toX, toY: input.toY } : {}),
+          ...(input.screenshotId !== undefined
+            ? { requestedScreenshotId: input.screenshotId }
+            : {}),
+        };
+        if (trace) trace.details = details;
+
         const startPt = this.vision.resolvePoint(
           input.x,
           input.y,
@@ -1113,6 +1170,27 @@ export class DesktopEngine {
                 input.screenshotId,
               )
             : undefined;
+
+        details.screenX = startPt.screenX;
+        details.screenY = startPt.screenY;
+        if (endPt) {
+          details.toScreenX = endPt.screenX;
+          details.toScreenY = endPt.screenY;
+        }
+        if (input.coordinateSpace === "screenshot") {
+          const usedId = startPt.screenshotId ?? input.screenshotId;
+          const meta = this.vision.get(usedId);
+          if (usedId !== undefined) details.screenshotId = usedId;
+          if (meta) {
+            details.screenshotId = meta.screenshotId;
+            details.scaleFactor = meta.scaleFactor > 0 ? meta.scaleFactor : 1;
+            details.originX = meta.originX;
+            details.originY = meta.originY;
+            details.screenshotWidth = meta.width;
+            details.screenshotHeight = meta.height;
+            details.screenshotTarget = meta.target;
+          }
+        }
 
         await this.backend.pointer({
           action: input.action,
