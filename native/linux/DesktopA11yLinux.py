@@ -1270,14 +1270,19 @@ def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
     if Atspi is None:
         return x11.list_ewmh_windows(include_minimized) if is_wayland else []
     out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for info, node in _iter_atspi_windows():
-        if info["isMinimized"] and not include_minimized:
-            continue
         pid = int(info["pid"])
         wid = _get_or_alloc_a11y_window_id(pid, node)
+        seen_ids.add(wid)
+        if info["isMinimized"] and not include_minimized:
+            continue
         entry = dict(info)
         entry["windowId"] = wid
         out.append(entry)
+    for cached_id in list(a11y_window_cache.keys()):
+        if cached_id not in seen_ids:
+            a11y_window_cache.pop(cached_id, None)
     return out
 
 
