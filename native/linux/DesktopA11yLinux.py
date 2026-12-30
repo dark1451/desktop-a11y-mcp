@@ -1280,8 +1280,17 @@ def list_windows(include_minimized: bool) -> list[dict[str, Any]]:
         entry = dict(info)
         entry["windowId"] = wid
         out.append(entry)
-    for cached_id in list(a11y_window_cache.keys()):
-        if cached_id not in seen_ids:
+    for cached_id, (_cpid, cnode) in list(a11y_window_cache.items()):
+        if cached_id in seen_ids:
+            continue
+        still_alive = False
+        try:
+            _ = cnode.get_role()
+            ss = cnode.get_state_set()
+            still_alive = bool(ss is not None and not ss.contains(Atspi.StateType.DEFUNCT))
+        except Exception:
+            still_alive = False
+        if not still_alive:
             a11y_window_cache.pop(cached_id, None)
     return out
 
